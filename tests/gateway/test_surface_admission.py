@@ -102,6 +102,24 @@ async def test_voice_turn_is_admitted_and_scoped_to_its_own_turn(tmp_path, monke
     assert 'surface_v1' not in rows['typed'].payload and 'bad' not in rows
     assert seen == [('spoken', True, ''), ('typed', False, '')]
 
+def test_hud_note_counts_deferred_desktop_tools_on_the_gateway_path(monkeypatch):
+    """Desktop turns run on the canonical gateway path, where read_window_below is deferred
+    behind tool_call by default: the HUD note must count bridge-reachable tools, as the
+    TUI path already does, instead of being withheld."""
+    import agent.tool_executor as tool_executor
+    from gateway.session_surface import surface_turn_note, surface_turn_scope
+
+    monkeypatch.setattr(tool_executor, '_tool_search_scoped_names',
+                        lambda agent: frozenset({'read_window_below'}))
+    agent = SimpleNamespace(valid_tool_names={'tool_call'})
+    with surface_turn_scope({'surface': 'hud'}):
+        note = surface_turn_note(agent)
+    assert 'HUD mode' in note and 'read_window_below' in note
+    # Without the bridge the deferred name is unreachable, so the note stays withheld.
+    with surface_turn_scope({'surface': 'hud'}):
+        assert surface_turn_note(SimpleNamespace(valid_tool_names=set())) == ''
+
+
 @pytest.mark.parametrize('client, committed', [
     ({'name': 'hermes-desktop', 'version': '2.1.0', 'kind': 'desktop'},
      {'name': 'hermes-desktop', 'version': '2.1.0', 'kind': 'desktop'}),
