@@ -490,3 +490,33 @@ def test_help_and_empty_list_hint_name_the_resolved_home(tmp_path, monkeypatch, 
     out = capsys.readouterr().out
     assert str(home / "channel_directory.json") in out
     assert "~/.hermes" not in out
+
+
+@pytest.mark.parametrize("relative", [".env", ".ssh/id_ed25519", "auth.pem"])
+def test_file_body_refuses_credential_files(tmp_path, capsys, relative):
+    """--file must not post credential files the file tools deny (#169416)."""
+    target = tmp_path / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("secret")
+    with pytest.raises(SystemExit) as exc:
+        send_cmd._read_message_body(None, str(target))
+    assert exc.value.code == 2
+    assert "refusing to read" in capsys.readouterr().err
+
+def test_file_body_refuses_symlink_to_credential_file(tmp_path, capsys):
+    secret = tmp_path / ".env"
+    secret.write_text("secret")
+    link = tmp_path / "message.txt"
+    try:
+        link.symlink_to(secret)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(SystemExit) as exc:
+        send_cmd._read_message_body(None, str(link))
+    assert exc.value.code == 2
+    assert "refusing to read" in capsys.readouterr().err
+
+def test_file_body_still_reads_plain_file(tmp_path):
+    target = tmp_path / "message.md"
+    target.write_text("hello")
+    assert send_cmd._read_message_body(None, str(target)) == "hello"

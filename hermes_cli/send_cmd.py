@@ -32,8 +32,21 @@ def _read_message_body(positional: Optional[str], file_path: Optional[str]) -> O
     if file_path:
         if file_path == "-":
             return sys.stdin.read()
+        # --file bytes leave the machine, so they get the outbound credential
+        # guard (Hermes credential stores, sibling profile homes, .env files,
+        # SSH keys) rather than a plain read. --file - (stdin) is unchanged.
+        from agent.outbound_files import OutboundFileError, validate_outbound_upload_path
         try:
-            return Path(file_path).read_text(encoding="utf-8-sig")
+            resolved = validate_outbound_upload_path(file_path)
+        except OutboundFileError as exc:
+            if exc.code == "FILE_NOT_FOUND":
+                _fail(f"hermes send: cannot read {file_path}: not found or not a readable file", _USAGE_EXIT)
+            _fail(
+                f"hermes send: refusing to read {file_path}: credential or protected "
+                "files cannot be sent with --file. Pipe the message body on stdin "
+                "with --file - instead.", _USAGE_EXIT)
+        try:
+            return resolved.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:
             _fail(
                 f"hermes send: {file_path} is not a text file. --file reads the "
