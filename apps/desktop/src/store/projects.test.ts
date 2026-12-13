@@ -451,11 +451,27 @@ describe('pickProjectFolder', () => {
     selectDesktopPaths.mockResolvedValue(['/backend/work/repo'])
 
     await expect(pickProjectFolder()).resolves.toBe('/backend/work/repo')
-    expect(selectDesktopPaths).toHaveBeenCalledWith({
-      defaultPath: '/backend/work',
-      directories: true,
-      multiple: false
-    })
+    expect(selectDesktopPaths).toHaveBeenCalledWith(
+      {
+        defaultPath: '/backend/work',
+        directories: true,
+        multiple: false
+      },
+      undefined
+    )
+  })
+
+  it('threads the selected machine owner through default cwd and picker (#169326)', async () => {
+    const owner = { connectionId: 'machine-b', profile: 'default' }
+    desktopDefaultCwd.mockResolvedValue({ branch: 'main', cwd: '/machine-b/work' })
+    selectDesktopPaths.mockResolvedValue(['/machine-b/work/repo'])
+
+    await expect(pickProjectFolder(owner)).resolves.toBe('/machine-b/work/repo')
+    expect(desktopDefaultCwd).toHaveBeenCalledWith(owner)
+    expect(selectDesktopPaths).toHaveBeenCalledWith(
+      { defaultPath: '/machine-b/work', directories: true, multiple: false },
+      owner
+    )
   })
 
   it('returns null when the picker is cancelled (empty selection)', async () => {

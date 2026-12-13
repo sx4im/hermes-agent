@@ -358,6 +358,25 @@ describe('desktop filesystem facade', () => {
     expect(remoteSelect).not.toHaveBeenCalled()
   })
 
+  it('routes picker filesystem calls to the selected machine, not the primary (#169326)', async () => {
+    const remoteSelect = vi.fn(async () => ['/machine-b/repo'])
+    $connection.set({ connectionId: 'machine-a', mode: 'remote', profile: 'default' } as never)
+    setApiRequestConnection('machine-a')
+    setDesktopFsRemotePicker({ selectPaths: remoteSelect })
+    const owner = { connectionId: 'machine-b', profile: 'default' }
+
+    await readDesktopDir('/opt/data/workspace', owner)
+    await desktopDefaultCwd(owner)
+    await createRemoteDir('/opt/data/workspace/new', owner)
+    await expect(selectDesktopPaths({ directories: true }, owner)).resolves.toEqual(['/machine-b/repo'])
+
+    for (const [request] of api.mock.calls) {
+      expect(request).toMatchObject({ connectionId: 'machine-b', profile: 'default' })
+    }
+
+    expect(remoteSelect).toHaveBeenCalledWith({ directories: true, multiple: false }, owner)
+  })
+
   it('limits the remote picker to single-directory selection', async () => {
     const remoteSelect = vi.fn(async () => ['/remote/project'])
     $connection.set({ mode: 'remote' } as never)

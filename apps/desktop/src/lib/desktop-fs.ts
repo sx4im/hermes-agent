@@ -20,8 +20,13 @@ import {
 import { $connection } from '@/store/session'
 import { $workspaceChangeTick } from '@/store/workspace-events'
 
+export interface DesktopFsOwner {
+  connectionId?: null | string
+  profile?: string
+}
+
 export interface DesktopFsRemotePicker {
-  selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
+  selectPaths: (options?: HermesSelectPathsOptions, owner?: DesktopFsOwner) => Promise<string[]>
 }
 
 let remotePicker: DesktopFsRemotePicker | null = null
@@ -183,12 +188,32 @@ export class DesktopFileMissingError extends Error {
   }
 }
 
-export async function readDesktopDir(path: string): Promise<HermesReadDirResult> {
-  if (!isDesktopFsRemoteMode()) {
+function explicitFsOwner(owner?: DesktopFsOwner) {
+  if (!owner) {
+    return null
+  }
+
+  const connectionId = owner.connectionId?.trim()
+  const profile = owner.profile?.trim()
+
+  return {
+    ...(connectionId && connectionId !== 'local' ? { connectionId } : {}),
+    ...(profile ? { profile } : {})
+  }
+}
+
+function hasRemoteFsOwner(owner?: DesktopFsOwner) {
+  const connectionId = owner?.connectionId?.trim()
+
+  return Boolean(connectionId && connectionId !== 'local')
+}
+
+export async function readDesktopDir(path: string, owner?: DesktopFsOwner): Promise<HermesReadDirResult> {
+  if (!isDesktopFsRemoteMode() && !hasRemoteFsOwner(owner)) {
     return bridge().readDir(path)
   }
 
-  return remoteFsApi<HermesReadDirResult>(fsPath('list', path))
+  return remoteFsApi<HermesReadDirResult>(fsPath('list', path), undefined, explicitFsOwner(owner) ?? undefined)
 }
 
 export async function readDesktopFileText(
@@ -245,8 +270,8 @@ export async function writeDesktopFileText(
 
 // Create a folder on the connected backend (POST /api/files/mkdir). Remote-only:
 // in local mode the picker is the native dialog, which creates folders itself.
-export async function createRemoteDir(path: string): Promise<string> {
-  const result = await remoteFsApi<{ path?: string }>('/api/files/mkdir', { path })
+export async function createRemoteDir(path: string, owner?: DesktopFsOwner): Promise<string> {
+  const result = await remoteFsApi<{ path?: string }>('/api/files/mkdir', { path }, explicitFsOwner(owner) ?? undefined)
 
   return result.path || path
 }
@@ -310,12 +335,14 @@ export async function desktopGitRoot(path: string): Promise<string | null> {
   return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
 }
 
-export async function desktopDefaultCwd(): Promise<{ branch: string; cwd: string } | null> {
-  if (!isDesktopFsRemoteMode()) {
+export async function desktopDefaultCwd(
+  owner?: DesktopFsOwner
+): Promise<{ branch: string; cwd: string } | null> {
+  if (!isDesktopFsRemoteMode() && !hasRemoteFsOwner(owner)) {
     return null
   }
 
-  return remoteFsApi<{ branch: string; cwd: string }>('/api/fs/default-cwd')
+  return remoteFsApi<{ branch: string; cwd: string }>('/api/fs/default-cwd', undefined, explicitFsOwner(owner) ?? undefined)
 }
 
 // Reveal a path in the OS file manager (Finder / Explorer / Files). Local only.
@@ -462,12 +489,15 @@ export async function desktopFileDiff(repoRoot: string, filePath: string): Promi
   return git?.fileDiff ? git.fileDiff(repoRoot, filePath) : ''
 }
 
-export async function selectDesktopPaths(options?: HermesSelectPathsOptions): Promise<string[]> {
+export async function selectDesktopPaths(
+  options?: HermesSelectPathsOptions,
+  owner?: DesktopFsOwner
+): Promise<string[]> {
   const desktop = bridge()
-  const profile = desktopFsProfile()
+  const profile = owner?.profile?.trim() || desktopFsProfile()
   const localOptions = profile ? { ...options, profile } : options
 
-  if (!isDesktopFsRemoteMode()) {
+  if (!isDesktopFsRemoteMode() && !hasRemoteFsOwner(owner)) {
     return desktop.selectPaths(localOptions)
   }
 
@@ -475,5 +505,5 @@ export async function selectDesktopPaths(options?: HermesSelectPathsOptions): Pr
     return desktop.selectPaths(localOptions)
   }
 
-  return remotePicker ? remotePicker.selectPaths({ ...options, multiple: false }) : []
+  return remotePicker ? remotePicker.selectPaths({ ...options, multiple: false }, owner) : []
 }

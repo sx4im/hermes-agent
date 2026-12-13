@@ -18,9 +18,8 @@ const createRemoteDir = vi.hoisted(() =>
   })
 )
 
-vi.mock('@/lib/desktop-fs', () => ({
-  createRemoteDir,
-  readDesktopDir: async (path: string) => {
+const readDesktopDir = vi.hoisted(() =>
+  vi.fn(async (path: string, _owner?: { connectionId?: null | string; profile?: string }) => {
     const prefix = path === '/' ? '/' : `${path}/`
 
     const entries = [...dirs]
@@ -28,17 +27,22 @@ vi.mock('@/lib/desktop-fs', () => ({
       .map(dir => ({ isDirectory: true, name: dir.slice(prefix.length), path: dir }))
 
     return { entries }
-  },
+  })
+)
+
+vi.mock('@/lib/desktop-fs', () => ({
+  createRemoteDir,
+  readDesktopDir,
   setDesktopFsRemotePicker: (next: DesktopFsRemotePicker | null) => {
     picker.current = next
   }
 }))
 
-function openPicker(defaultPath: string) {
+function openPicker(defaultPath: string, owner?: { connectionId?: null | string; profile?: string }) {
   let result: Promise<string[]> = Promise.resolve([])
 
   act(() => {
-    result = picker.current!.selectPaths({ defaultPath, directories: true })
+    result = picker.current!.selectPaths({ defaultPath, directories: true }, owner)
   })
 
   return result
@@ -50,6 +54,7 @@ beforeEach(() => {
   dirs.add('/home/me')
   dirs.add('/home/me/existing')
   createRemoteDir.mockClear()
+  readDesktopDir.mockClear()
 })
 
 afterEach(cleanup)
@@ -66,13 +71,31 @@ describe('RemoteFolderPicker', () => {
     fireEvent.change(input, { target: { value: 'fresh-project' } })
     fireEvent.keyDown(input, { key: 'Enter' })
 
-    await waitFor(() => expect(createRemoteDir).toHaveBeenCalledWith('/home/me/fresh-project'))
+    await waitFor(() => expect(createRemoteDir).toHaveBeenCalledWith('/home/me/fresh-project', undefined))
 
     // The picker lands inside the new folder, so Select picks it.
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Folder name' })).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Select folder' }))
 
     await expect(selection).resolves.toEqual(['/home/me/fresh-project'])
+  })
+
+  it('lists and creates folders on the selected machine owner (#169326)', async () => {
+    const owner = { connectionId: 'machine-b', profile: 'default' }
+    render(<RemoteFolderPicker />)
+    void openPicker('/home/me', owner)
+
+    await screen.findByText('existing')
+    expect(readDesktopDir).toHaveBeenCalledWith('/home/me', owner)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+    const input = screen.getByRole('textbox', { name: 'Folder name' })
+    fireEvent.change(input, { target: { value: 'machine-b-project' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(createRemoteDir).toHaveBeenCalledWith('/home/me/machine-b-project', owner)
+    )
   })
 
   it('rejects names that would escape the current folder without calling the backend', async () => {
