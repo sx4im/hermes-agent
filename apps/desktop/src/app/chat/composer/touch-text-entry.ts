@@ -1,4 +1,4 @@
-import type { TouchEvent as ReactTouchEvent } from 'react'
+import type { MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent } from 'react'
 
 import { isMacPlatform } from '@/lib/platform'
 
@@ -70,6 +70,59 @@ export function touchTapFocusHandlers() {
     // A scroll that comes back near its start before lifting is still a scroll.
     // A second finger landing outside the editor never fires touchstart here,
     // but every touchmove lists it.
+    onTouchMove(event: ReactTouchEvent<HTMLElement>) {
+      const touch = event.touches.length === 1 ? event.touches[0] : undefined
+
+      if (start && (!touch || !stillAt(start, touch))) {
+        start = null
+      }
+    },
+    onTouchStart(event: ReactTouchEvent<HTMLElement>) {
+      const touch = event.touches.length === 1 ? event.touches[0] : undefined
+      start = touch ? { at: event.timeStamp, x: touch.clientX, y: touch.clientY } : null
+    },
+    onTouchCancel() {
+      start = null
+    }
+  }
+}
+
+/** How long after a touch activation a synthesized click is the same tap. */
+const TAP_CLICK_SUPPRESS_MS = 700
+
+/** Activate a button from the touchend of a short, still tap, for the same
+ *  reason `touchTapFocusHandlers` focuses the editor there: iPhone Safari
+ *  drops the synthetic click of a first tap on a hoverable composer control
+ *  (the tap reads as hover), so an onClick-only Talk button needs a second
+ *  tap (#169453). touchend is still a user gesture, so microphone
+ *  permission works. A click that does follow the tap is the same press and
+ *  is swallowed; mouse, keyboard and long-press clicks activate as before. */
+export function touchTapActivationHandlers(onActivate: () => void) {
+  let start: { at: number; x: number; y: number } | null = null
+  let touchActivatedAt = Number.NEGATIVE_INFINITY
+
+  return {
+    onClick(event: ReactMouseEvent<HTMLElement>) {
+      if (event.timeStamp - touchActivatedAt > TAP_CLICK_SUPPRESS_MS) {
+        onActivate()
+      }
+    },
+    onTouchEnd(event: ReactTouchEvent<HTMLElement>) {
+      const touch = event.changedTouches[0]
+      const began = start
+      start = null
+
+      if (!began || !touch || event.touches.length > 0) {
+        return
+      }
+
+      if (!stillAt(began, touch) || event.timeStamp - began.at > TAP_MAX_MS) {
+        return
+      }
+
+      touchActivatedAt = event.timeStamp
+      onActivate()
+    },
     onTouchMove(event: ReactTouchEvent<HTMLElement>) {
       const touch = event.touches.length === 1 ? event.touches[0] : undefined
 

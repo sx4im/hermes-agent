@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
@@ -9,6 +11,7 @@ import { recordAction } from '@/store/desktop-metrics'
 
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-classes'
 import { useVoiceLivePrewarm } from './hooks/use-voice-live-prewarm'
+import { touchTapActivationHandlers } from './touch-text-entry'
 import { useVoiceEngineName, VoiceEngineRows } from './voice-engine-rows'
 
 /**
@@ -34,6 +37,16 @@ export function StartVoiceButton({
   const engine = useVoiceEngineName()
   // Mint the live engine's session grant while the user reaches for the button.
   const prewarm = useVoiceLivePrewarm(!disabled)
+  // Same first-tap click drop as the portal Talk button (#169453).
+  const talkActivation = useMemo(
+    () =>
+      touchTapActivationHandlers(() => {
+        triggerHaptic('open')
+        recordAction('composer.voice', 'click')
+        onStart()
+      }),
+    [onStart]
+  )
 
   return (
     <span className="flex items-center">
@@ -42,11 +55,7 @@ export function StartVoiceButton({
           aria-label={label}
           className={cn(PRIMARY_ICON_BTN, engine && 'rounded-r-none')}
           disabled={disabled}
-          onClick={() => {
-            triggerHaptic('open')
-            recordAction('composer.voice', 'click')
-            onStart()
-          }}
+          {...talkActivation}
           onFocus={prewarm}
           onPointerEnter={prewarm}
           size="icon"

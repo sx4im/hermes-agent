@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
@@ -10,6 +12,7 @@ import { recordAction } from '@/store/desktop-metrics'
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
 import { useVoiceLivePrewarm } from '../hooks/use-voice-live-prewarm'
 import { sendButtonDisabled } from '../paused-reply'
+import { touchTapActivationHandlers } from '../touch-text-entry'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -55,6 +58,16 @@ export function PortalPrimaryActions({
   const c = t.composer
   // Mint the live engine's session grant while the user reaches for Talk.
   const prewarmVoice = useVoiceLivePrewarm(!disabled && !busy)
+  // iOS Safari drops the first tap's click on this hoverable button; a
+  // touch tap activates on touchend instead (#169453).
+  const talkActivation = useMemo(
+    () =>
+      touchTapActivationHandlers(() => {
+        recordAction('composer.voice', 'click')
+        onStartConversation()
+      }),
+    [onStartConversation]
+  )
 
   return (
     <>
@@ -137,10 +150,7 @@ export function PortalPrimaryActions({
             aria-label={c.talkToHermes}
             className={cn(PRIMARY_ICON_BTN, 'portal-composer-talk')}
             disabled={disabled}
-            onClick={() => {
-              recordAction('composer.voice', 'click')
-              onStartConversation()
-            }}
+            {...talkActivation}
             onFocus={prewarmVoice}
             onPointerEnter={prewarmVoice}
             type="button"

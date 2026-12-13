@@ -81,4 +81,32 @@ describe('PortalPrimaryActions (Yuna pixel parity)', () => {
     fireEvent.click(queue)
     expect(base.onQueue).toHaveBeenCalledTimes(1)
   })
+
+  it('starts Talk on the first touch tap, whose click iOS Safari drops (#169453)', () => {
+    const onStartConversation = vi.fn()
+    wrap(<PortalPrimaryActions {...base} hasComposerPayload={false} onStartConversation={onStartConversation} />)
+
+    const talk = screen.getByRole('button', { name: 'Talk to Hermes' })
+    const point = { clientX: 10, clientY: 10, identifier: 0 }
+
+    // A swipe off the button is not a tap.
+    fireEvent.touchStart(talk, { touches: [point], changedTouches: [point] })
+    fireEvent.touchEnd(talk, { touches: [], changedTouches: [{ ...point, clientY: 80 }] })
+    expect(onStartConversation).not.toHaveBeenCalled()
+
+    // One still tap starts it, and a click synthesized after the tap is the
+    // same press, not a second start.
+    fireEvent.touchStart(talk, { touches: [point], changedTouches: [point] })
+    fireEvent.touchEnd(talk, { touches: [], changedTouches: [point] })
+    fireEvent.click(talk)
+    expect(onStartConversation).toHaveBeenCalledTimes(1)
+  })
+
+  it('still starts Talk from a plain click (mouse or keyboard)', () => {
+    const onStartConversation = vi.fn()
+    wrap(<PortalPrimaryActions {...base} hasComposerPayload={false} onStartConversation={onStartConversation} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Talk to Hermes' }))
+    expect(onStartConversation).toHaveBeenCalledTimes(1)
+  })
 })
