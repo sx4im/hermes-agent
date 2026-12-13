@@ -256,6 +256,7 @@ export const arChrome = {
       menuRename: 'إعادة تسمية…',
       menuAppearance: 'المظهر',
       noColor: 'بلا لون',
+      noIcon: 'بلا أيقونة',
       menuAddFolder: 'إضافة مجلد',
       menuSetActive: 'تعيين كنشط',
       menuClearActive: 'إلغاء التعيين كنشط',

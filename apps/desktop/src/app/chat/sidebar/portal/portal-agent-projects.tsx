@@ -192,6 +192,7 @@ function PortalProjectMenuItems({
             color={project.color ?? null}
             icon={project.icon ?? null}
             noColorLabel={p.noColor}
+            noIconLabel={p.noIcon}
             onColor={color => setPortalProjectAppearanceSynced(owner, project, { color })}
             onIcon={icon => setPortalProjectAppearanceSynced(owner, project, { icon })}
           />

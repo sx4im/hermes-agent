@@ -298,6 +298,7 @@ export function ProjectMenu({
           color={project.color ?? null}
           icon={project.icon ?? null}
           noColorLabel={p.noColor}
+          noIconLabel={p.noIcon}
           onColor={color => void applyAppearance({ color })}
           onIcon={icon => void applyAppearance({ icon })}
         />
@@ -354,6 +355,7 @@ export function ProjectContextMenu({
               color={project.color ?? null}
               icon={project.icon ?? null}
               noColorLabel={p.noColor}
+              noIconLabel={p.noIcon}
               onColor={color => applyAppearance({ color })}
               onIcon={icon => applyAppearance({ icon })}
             />

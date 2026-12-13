@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
-import { revealPath } from '@/store/projects'
+import { revealPath, setProjectAppearance } from '@/store/projects'
 
 import { ProjectMenu } from './project-menu'
 import type { SidebarProjectTree } from './workspace-groups'
@@ -42,6 +42,7 @@ vi.mock('@/i18n', () => ({
           menuRename: 'Rename',
           menuSetActive: 'Set active',
           noColor: 'No color',
+          noIcon: 'No icon',
           hiddenFromSidebar: 'Hidden from sidebar',
           removeFromSidebar: 'Remove from sidebar',
           reveal: 'Reveal in file manager',
@@ -181,5 +182,22 @@ describe('ProjectMenu', () => {
     } finally {
       delete window.document.documentElement.dataset.hermesDesktopHost
     }
+  }, 15000)
+
+  // #169308: an icon outside the curated picker list (e.g. an emoji stored
+  // by another client) has no selected button to re-click, so the picker
+  // needs an explicit clear that emits icon: null (the store maps that to
+  // icon: '' so the backend stores NULL and the row falls back to the
+  // default folder glyph).
+  it('clears a non-curated project icon from the appearance picker', async () => {
+    const emojiProject = { ...project, icon: '🎯' } as SidebarProjectTree
+
+    render(<ProjectMenu isActive={false} project={emojiProject} />)
+
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Appearance' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'No icon' }))
+
+    expect(setProjectAppearance).toHaveBeenCalledWith(emojiProject, { icon: null })
   }, 15000)
 })

@@ -6638,6 +6638,7 @@
     "sidebar.projects.noBranches",
     "sidebar.projects.noColor",
     "sidebar.projects.noFolders",
+    "sidebar.projects.noIcon",
     "sidebar.projects.primaryBadge",
     "sidebar.projects.removeFolder",
     "sidebar.projects.removeFromSidebar",

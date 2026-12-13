@@ -42,13 +42,14 @@ interface ProjectAppearancePickerProps {
   color: null | string
   icon: null | string
   noColorLabel: string
+  noIconLabel: string
   onColor: (color: null | string) => void
   onIcon: (icon: null | string) => void
 }
 
 /** Color swatches + icon grid for a project's appearance — one component so the
  *  kebab popover and the right-click submenu render an identical picker. */
-export function ProjectAppearancePicker({ color, icon, noColorLabel, onColor, onIcon }: ProjectAppearancePickerProps) {
+export function ProjectAppearancePicker({ color, icon, noColorLabel, noIconLabel, onColor, onIcon }: ProjectAppearancePickerProps) {
   return (
     <>
       <ColorSwatches
@@ -78,6 +79,18 @@ export function ProjectAppearancePicker({ color, icon, noColorLabel, onColor, on
           </Tip>
         ))}
       </div>
+      {/* Explicit clear, mirroring the color swatches' clear row: re-clicking
+          the selected icon also clears, but an icon outside the curated list
+          (e.g. an emoji stored by another client) has no selected button to
+          re-click, so without this it could never be removed (#169308). */}
+      <button
+        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md py-1 text-xs text-(--ui-text-tertiary) transition hover:bg-(--ui-control-hover-background) hover:text-foreground"
+        onClick={() => onIcon(null)}
+        type="button"
+      >
+        <Codicon name="circle-slash" size="0.75rem" />
+        {noIconLabel}
+      </button>
     </>
   )
 }
