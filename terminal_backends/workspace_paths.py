@@ -9,6 +9,7 @@ edits to the agent process cwd, e.g. the main repo during a worktree session).
 import logging
 import os
 import posixpath
+import re
 import sys
 import time
 from pathlib import Path, PurePosixPath
@@ -28,6 +29,11 @@ _ENV_CLASS_NAME_HINTS = ("local", "ssh", "docker", "modal", "daytona")
 # home, or a plugin sandbox's ``~`` home).
 _SSH_HOME_RETRY_AFTER = 30.0
 _ssh_home_failed_at: dict[str, float] = {}
+# An absolute Windows drive path (``D:\x`` / ``D:/x``; a bare ``C:foo`` is
+# drive-relative on Windows and stays relative) and the MSYS spelling of a
+# drive root (``/d/...``) an SSH anchor/home carries on a Windows remote.
+_WINDOWS_DRIVE_ABS_RE = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.DOTALL)
+_MSYS_DRIVE_ROOT_RE = re.compile(r"^/[A-Za-z](?:/|$)")
 
 
 def _expand_tilde(path: str, task_id: str = "default") -> str:
@@ -296,6 +302,24 @@ def _ssh_remote_home(task_id: str) -> str | None:
     return home if isinstance(home, str) and posixpath.isabs(home) else None
 
 
+def _windows_drive_to_msys(text: str) -> str | None:
+    """``D:\\Projects\\x`` / ``D:/Projects/x`` -> ``/d/Projects/x``, else ``None``.
+
+    Only the drive-absolute forms: ``C:foo`` is relative to that drive's cwd
+    on Windows, so it is not translated (and not treated as absolute)."""
+    m = _WINDOWS_DRIVE_ABS_RE.match(text)
+    if not m:
+        return None
+    tail = m.group(2).replace("\\", "/").lstrip("/")
+    return f"/{m.group(1).lower()}/{tail}" if tail else f"/{m.group(1).lower()}/"
+
+
+def _msys_shaped(value: str | None) -> bool:
+    """True when *value* is spelled like an MSYS drive path (``/c/Users/...``),
+    the shape a Windows SSH remote reports its cwd/home in."""
+    return bool(value and _MSYS_DRIVE_ROOT_RE.match(value))
+
+
 def _resolve_ssh_path(filepath: str, task_id: str) -> PurePosixPath:
     """Resolve *filepath* in the SSH target's namespace, never via the Hermes host
     (``Path.resolve()`` and ``get_subprocess_home()`` both name host directories).
@@ -306,7 +330,17 @@ def _resolve_ssh_path(filepath: str, task_id: str) -> PurePosixPath:
     """
     text = str(filepath or "").strip()
     if not text.startswith("~") and not posixpath.isabs(text):
-        text = posixpath.join(_ssh_remote_anchor(task_id), text)
+        anchor = _ssh_remote_anchor(task_id)
+        translated = _windows_drive_to_msys(text)
+        if translated is not None and (_msys_shaped(anchor) or _msys_shaped(_ssh_remote_home(task_id))):
+            # A Windows (MSYS/Git Bash) remote: ``D:\x`` names ``/d/x`` there.
+            # ``posixpath.isabs`` rejects the drive form, so without this it
+            # was silently re-anchored under the remote cwd (#169464). The
+            # anchor/home gate keeps a Linux remote's relative ``D:\x``
+            # filename resolving exactly as before.
+            text = translated
+        else:
+            text = posixpath.join(anchor, text)
     if text == "~" or text.startswith("~/"):
         home = _ssh_remote_home(task_id)
         text = home + text[1:] if home else text
@@ -400,6 +434,11 @@ def _resolve_entry_for_task(filepath: str, task_id: str = "default") -> Path | P
     parent, name = split_entry(filepath)
     if name in ("", ".", "..") or (not parent and name.startswith("~")):
         return _resolve_path_for_task(filepath, task_id)
+    if _windows_drive_to_msys(filepath) is not None and _terminal_env_type_for_task(task_id) == "ssh":
+        # ``split_entry`` sees no parent in ``D:\a\b`` on a POSIX host, so the
+        # entry would be re-anchored under the remote cwd; resolve it whole
+        # (normalization only, the last component is still not dereferenced).
+        return _resolve_path_for_task(filepath, task_id)
     return _resolve_path_for_task(parent or ".", task_id) / name
 
 
@@ -413,7 +452,7 @@ def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task
         if _device_route(task_id) is not None:
             return None  # resolved against the device task's own directory, its only workspace
         if _terminal_env_type_for_task(task_id) == "ssh":
-            if filepath.startswith("~") or posixpath.isabs(filepath):
+            if filepath.startswith("~") or posixpath.isabs(filepath) or _windows_drive_to_msys(filepath):
                 return None
             root = _resolve_ssh_path(".", task_id)
         else:

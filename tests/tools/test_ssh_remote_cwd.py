@@ -250,3 +250,40 @@ def test_ssh_child_workspace_keeps_an_absolute_session_cwd(image_home, tmp_path,
 
     parent = SimpleNamespace(_subdirectory_hints=None, session_cwd=str(project), terminal_cwd=None, cwd=None)
     assert _resolve_workspace_hint(parent) == str(project)
+
+
+def test_ssh_windows_drive_paths_translate_on_an_msys_remote(monkeypatch):
+    """#169464: ``D:\\Projects\\x`` on an SSH backend to a Windows (MSYS)
+    remote was judged relative by ``posixpath.isabs`` and re-anchored under
+    the remote cwd. It names ``/d/Projects/x`` there; a bare ``C:foo`` is
+    drive-relative and stays relative, and a Linux remote keeps resolving a
+    relative ``D:\\x`` filename exactly as before."""
+    monkeypatch.setattr(paths, "_terminal_env_type_for_task", lambda task_id="default": "ssh")
+    anchor = {"value": "/d/Projects/ATP"}
+    home = {"value": None}
+    monkeypatch.setattr(paths, "_ssh_remote_anchor", lambda task_id: anchor["value"])
+    monkeypatch.setattr(paths, "_ssh_remote_home", lambda task_id: home["value"])
+
+    def resolve(p):
+        return str(paths._resolve_path_for_task(p, task_id="sess"))
+
+    assert resolve(r"D:\Projects\ATP\engine\pathtest-win.md") == "/d/Projects/ATP/engine/pathtest-win.md"
+    assert resolve("D:/Projects/ATP/x.md") == "/d/Projects/ATP/x.md"
+    assert resolve("d:\\") == "/d"
+    assert resolve(r"C:foo") == "/d/Projects/ATP/C:foo"
+    assert resolve("x.txt") == "/d/Projects/ATP/x.txt"
+    # Delete/rename entry resolution must not re-anchor the drive path either.
+    assert str(paths._resolve_entry_for_task(r"D:\Projects\ATP\x.md", task_id="sess")) == "/d/Projects/ATP/x.md"
+    # An absolute drive path outside the workspace is not a relative escape.
+    assert paths._path_resolution_warning(r"E:\elsewhere\x.md", Path("/e/elsewhere/x.md"), task_id="sess") is None
+
+    # Anchor outside any drive (MSYS ``/tmp``): the detected remote home
+    # still identifies the Windows remote.
+    anchor["value"] = "/tmp/atp10cc"
+    home["value"] = "/c/Users/work"
+    assert resolve(r"D:\Projects\x.md") == "/d/Projects/x.md"
+
+    # Linux remote: no translation, the drive spelling stays a relative name.
+    anchor["value"] = "/home/ubuntu/proj"
+    home["value"] = "/home/ubuntu"
+    assert resolve(r"D:\Projects\x.md") == "/home/ubuntu/proj/D:\\Projects\\x.md"
