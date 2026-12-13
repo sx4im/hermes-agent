@@ -49,6 +49,26 @@ describe('MermaidRenderer', () => {
     ])
   })
 
+  it('renders after the source goes quiet even if streaming never clears', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { container } = render(<MermaidRenderer code={'flowchart TD\n  Quiet --> Settled'} streaming />)
+
+      expect(container.querySelector('img')).toBeNull()
+      expect(container.querySelector('pre')?.textContent).toContain('Quiet --> Settled')
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000)
+      })
+
+      vi.useRealTimers()
+      await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(1))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('names a diagram without accTitle/accDescr generically', async () => {
     const { container } = render(<MermaidRenderer code={'flowchart TD\n  P --> Q'} />)
 

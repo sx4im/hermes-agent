@@ -198,9 +198,27 @@ export default function MermaidRenderer({ code, streaming }: RichFenceProps) {
   const theme = useStore($diagramTheme)
   const [svg, setSvg] = useState('')
   const [failed, setFailed] = useState(false)
+  const [quietCode, setQuietCode] = useState<string | null>(null)
+
+  // The streaming flag normally clears when the turn ends, but a pane can miss
+  // that transition and leave a finished fence as source until it remounts.
+  // If this exact source stays unchanged for a while, treat it as settled and
+  // render it anyway. New source resets the wait, so partial fences still show
+  // as source while tokens are arriving.
+  useEffect(() => {
+    if (!streaming) {
+      return
+    }
+
+    const timer = setTimeout(() => setQuietCode(code), 2000)
+
+    return () => clearTimeout(timer)
+  }, [code, streaming])
+
+  const waitingForStream = streaming && quietCode !== code
 
   useEffect(() => {
-    if (streaming) {
+    if (waitingForStream) {
       return
     }
 
@@ -229,9 +247,9 @@ export default function MermaidRenderer({ code, streaming }: RichFenceProps) {
       cancelled = true
       controller.abort()
     }
-  }, [code, theme, streaming])
+  }, [code, theme, waitingForStream])
 
-  if (streaming) {
+  if (waitingForStream) {
     return <SourcePreview code={code} muted />
   }
 
