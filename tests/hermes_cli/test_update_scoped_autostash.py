@@ -6,9 +6,10 @@ the autostash and deleted from disk on every update; declining the restore then 
 
 import subprocess
 import sys
+from pathlib import Path
 
 import hermes_cli.main as cli_main
-from hermes_cli import update_cmd, update_cmd_stash
+from hermes_cli import update_cmd, update_cmd_git, update_cmd_stash
 
 
 def _git(cwd, *args):
@@ -88,3 +89,32 @@ def test_up_to_date_checkout_never_offers_to_delete(tmp_path, monkeypatch):
 
     assert plan.commit_count == 0
     assert "a.txt" in _git(work, "stash", "show", "--name-only", plan.auto_stash_ref)  # kept, not deleted
+
+
+def test_large_leave_set_uses_pathspec_file_not_argv(tmp_path, monkeypatch):
+    """Hundreds of leave-in-place entries must not ride the command line:
+    Windows caps it at 32,767 chars and the stash dies with WinError 206
+    before git runs (#169430)."""
+    work = _behind_clone(tmp_path)
+    strays = [work / f"stray-untracked-entry-{i:04d}.txt" for i in range(400)]
+    for stray in strays:
+        stray.write_text("x")
+    seen = {}
+    real_git_run = update_cmd_git._git_run
+
+    def recording_git_run(git_cmd, args, cwd=None, **kwargs):
+        if args[:2] == ["stash", "push"]:
+            seen["args"] = list(args)
+        return real_git_run(git_cmd, args, cwd, **kwargs)
+
+    monkeypatch.setattr(update_cmd_git, "_git_run", recording_git_run)
+    ref = update_cmd_stash._stash_local_changes_if_needed(["git"], work, untracked_targets=_TARGETS)
+
+    args = seen["args"]
+    assert sum(len(arg) + 1 for arg in args) < 1000
+    pathspec = [arg for arg in args if arg.startswith("--pathspec-from-file=")]
+    assert len(pathspec) == 1 and "--pathspec-file-nul" in args
+    assert not Path(pathspec[0].split("=", 1)[1]).exists()  # cleaned up
+    stashed = _git(work, "stash", "show", "--include-untracked", "--name-only", ref).split()
+    assert sorted(stashed) == ["a.txt", "pkg/new.py"]
+    assert all(stray.exists() for stray in strays)

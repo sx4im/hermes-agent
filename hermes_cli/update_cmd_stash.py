@@ -5,7 +5,9 @@ Origin helpers are imported lazily per function (no cycle; test patches on the o
 """
 
 import logging
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 import subprocess
 from datetime import datetime, timedelta, timezone, UTC
@@ -392,8 +394,25 @@ def _push_stash(git_cmd: list[str], cwd: Path, stash_name: str, prev_stash: str,
     (an exclude pathspec: git never hashes them, which is what made a 55 GB stray dir take minutes)."""
     from hermes_cli.update_cmd_git import _git_run
     scope = ["--", ".", *(_literal(p, "exclude") for p in leave)] if leave else []
-    push = _git_run(git_cmd, ["stash", "push", *(["--include-untracked"] if untracked else []),
-                              "-m", stash_name, *scope], cwd)
+    pathspec_file = None
+    if sum(len(arg) + 1 for arg in scope) > 8000:
+        # Hundreds of leave-in-place entries overflow the Windows CreateProcess
+        # command-line cap (32,767 chars, WinError 206) before git even runs
+        # (#169430). Hand git the same pathspecs in a NUL-separated file so
+        # the argv stays short however large the leave set grows.
+        fd, pathspec_file = tempfile.mkstemp(prefix="hermes-stash-pathspecs-")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(b"\0".join(arg.encode("utf-8", "surrogateescape") for arg in scope[1:]) + b"\0")
+        scope = [f"--pathspec-from-file={pathspec_file}", "--pathspec-file-nul"]
+    try:
+        push = _git_run(git_cmd, ["stash", "push", *(["--include-untracked"] if untracked else []),
+                                  "-m", stash_name, *scope], cwd)
+    finally:
+        if pathspec_file:
+            try:
+                os.unlink(pathspec_file)
+            except OSError:
+                pass
     _print_nonempty(push.stdout)
     stash_probe = _git_run(git_cmd, ["rev-parse", "--verify", "refs/stash"], cwd)
     stash_ref = stash_probe.stdout.strip()
