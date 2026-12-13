@@ -159,3 +159,38 @@ def test_secondary_local_session_adapter_does_not_count_as_messaging(tmp_path, m
         assert "telegram" in run_idle_exit.busy_reason(runner, window=0.2)
     finally:
         db.close()
+
+
+def test_parked_fatal_configured_platform_does_not_hold_idle_gateway(tmp_path, monkeypatch):
+    """A configured platform parked fatal/disabled cannot self-heal, so it does not hold
+    an unmanaged gateway; a secondary profile key must not park the primary platform."""
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    try:
+        runner.config.platforms[Platform.TELEGRAM] = SimpleNamespace(enabled=True)
+        runner._parked_platforms = frozenset({"secondary:telegram"})
+        assert "messaging" in run_idle_exit.busy_reason(runner, window=0.2)
+
+        runner._parked_platforms = frozenset({"telegram"})
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+
+        # A retrying platform holds the gateway again even before its status un-parks it.
+        runner._failed_platforms[Platform.TELEGRAM] = {}
+        assert "messaging" in run_idle_exit.busy_reason(runner, window=0.2)
+    finally:
+        db.close()
+
+
+def test_platform_status_updates_park_and_unpark_atomically(monkeypatch):
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    runner = SimpleNamespace()
+    monkeypatch.setattr("gateway.run._write_runtime_status_quiet", lambda **kwargs: None)
+    update = GatewayShutdownMixin._update_platform_runtime_status
+    update(runner, "telegram", platform_state="fatal")
+    assert runner._parked_platforms == frozenset({"telegram"})
+    update(runner, "secondary:telegram", platform_state="disabled")
+    assert runner._parked_platforms == frozenset({"telegram", "secondary:telegram"})
+    update(runner, "telegram", platform_state="connecting")
+    assert runner._parked_platforms == frozenset({"secondary:telegram"})
+    update(runner, "secondary:telegram", platform_state=None)
+    assert runner._parked_platforms == frozenset({"secondary:telegram"})

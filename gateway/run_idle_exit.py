@@ -7,7 +7,7 @@ it has served nobody and has nothing to do for ``gateway.unmanaged_idle_exit_sec
 ``0`` disables):
 
 - no attached client (live ticketed WebSocket, outstanding ticket, or recent HTTP/WS activity);
-- no messaging adapter configured, connected or reconnecting (any profile);
+- no messaging adapter configured (unless parked fatal/disabled), connected or reconnecting (any profile);
 - no runnable cron job and no kanban task the dispatcher must act on;
 - no queued/started admission, live managed worker, in-flight agent/cron/API run, background
   process or async delegation, active heartbeat/loop, pending handoff or hosted-room task.
@@ -81,7 +81,15 @@ def _messaging_busy(runner) -> str | None:
     config = getattr(runner, "config", None)
     from gateway.run_sessions_only import runner_sessions_only
     if config is not None and not runner_sessions_only(runner):  # sessions only: configured is never connected
-        live.extend(p for p, cfg in config.platforms.items() if getattr(cfg, "enabled", False))
+        # A parked fatal/disabled primary platform cannot self-heal without a config fix and
+        # restart, so it must not hold an unmanaged gateway forever. Connected/retrying
+        # platforms are already in ``live`` above and still hold it. Secondary keys are
+        # "<profile>:<platform>" and never match a primary platform value here.
+        parked = getattr(runner, "_parked_platforms", frozenset())
+        live.extend(
+            p for p, cfg in config.platforms.items()
+            if getattr(cfg, "enabled", False) and getattr(p, "value", str(p)) not in parked
+        )
     live = {getattr(p, 'value', str(p)) for p in live if p != Platform.LOCAL}  # LOCAL never holds the gateway
     return f"messaging {sorted(live)}" if live else None
 

@@ -751,6 +751,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         needs_attention: Optional[bool] = None, retrying_since: Any = _UNSET,
     ) -> None:
         from gateway.run import _write_runtime_status_quiet
+        if platform_state is not None:
+            # Immutable snapshot: the idle-exit probe reads this from another thread.
+            parked = getattr(self, "_parked_platforms", frozenset())
+            self._parked_platforms = (
+                parked | {platform} if platform_state in {"fatal", "disabled"}
+                else parked - {platform}
+            )
         extra: dict[str, Any] = {}
         if needs_attention is not None:
             extra["needs_attention"] = needs_attention
