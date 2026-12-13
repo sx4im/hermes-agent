@@ -840,7 +840,14 @@ def _(rid, params: dict) -> dict:
     except Exception as e:
         return _err(rid, 5026, "voice module not available" if isinstance(e, ImportError) else str(e))
     from agent.memory_provider import spawn_context_thread
-    spawn_context_thread(_speak_text_with_barge, name="voice-tts-rpc", args=(text,)).start()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    # Register the stop handle before replying: a stop sent right after ``speaking`` must cut
+    # this speech even if the worker thread has not been scheduled yet.
+    pipeline = _register_speak_pipeline()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    try:
+        spawn_context_thread(_speak_text_with_barge, name="voice-tts-rpc", args=(text, pipeline)).start()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except BaseException:
+        _discard_speak_pipeline(pipeline)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        raise
     return _ok(rid, {"status": "speaking"})
 
 

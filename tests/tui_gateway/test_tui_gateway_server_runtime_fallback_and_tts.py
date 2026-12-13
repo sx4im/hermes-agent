@@ -495,6 +495,57 @@ def test_tts_stream_stop_cuts_a_reply_read_through_voice_tts(monkeypatch):
     assert ts.take_speech_interrupted() is False
 
 
+def test_voice_tts_stop_before_worker_runs_never_speaks(monkeypatch):
+    """A stop sent right after ``voice.tts`` replies ``speaking`` must cut that speech even when
+    the worker thread has not been scheduled yet: the stop handle is registered synchronously
+    in the RPC handler, and the worker checks it before playback."""
+    speak_calls = []
+    monkeypatch.setitem(
+        sys.modules, "hermes_cli.voice",
+        types.SimpleNamespace(speak_text=lambda text, stop=None: speak_calls.append(text)),
+    )
+    monkeypatch.setattr(server, "_arm_barge_listener_if_enabled", lambda *_a, **_k: None)
+    spawned = []
+
+    def fake_spawn(target, name=None, args=()):
+        spawned.append((target, args))
+        return types.SimpleNamespace(start=lambda: None)
+
+    monkeypatch.setitem(
+        sys.modules, "agent.memory_provider",
+        types.SimpleNamespace(spawn_context_thread=fake_spawn),
+    )
+    with server._fd_listener_lock:
+        before = set(server._fd_speak_pipelines)
+    try:
+        resp = server.handle_request(
+            {"id": "t", "method": "voice.tts", "params": {"text": "read this aloud"}}
+        )
+        assert resp["result"]["status"] == "speaking"
+        with server._fd_listener_lock:
+            registered = set(server._fd_speak_pipelines) - before
+        assert len(registered) == 1  # handle exists before the worker runs
+        (stop, done), = registered
+
+        resp = server.handle_request({"id": "s", "method": "voice.tts", "params": {"stop": True}})
+        assert resp["result"]["status"] == "stopped"
+        assert stop.is_set()
+
+        # Now let the held worker (and its speak thread) run: nothing may play.
+        target, args = spawned.pop(0)
+        target(*args)
+        while spawned:
+            target, args = spawned.pop(0)
+            target(*args)
+        assert speak_calls == []
+        assert done.is_set()
+        with server._fd_listener_lock:
+            assert (stop, done) not in server._fd_speak_pipelines
+    finally:
+        with server._fd_listener_lock:
+            server._fd_speak_pipelines.intersection_update(before)
+
+
 def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, tmp_path):
     """User speech during playback cuts TTS at the moment of detection
     (voice.interrupted), then the captured interruption is transcribed and

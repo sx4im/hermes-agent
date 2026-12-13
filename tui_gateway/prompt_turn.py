@@ -441,12 +441,19 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
     # Voice fallback when the streaming pipeline couldn't start (tts_queue already spoke
     # everything otherwise); barge-aware.
     if st.tts_queue is None and isinstance(raw, str) and raw.strip() and _voice_tts_enabled():
+        pipeline = None
         try:
             from agent.memory_provider import spawn_context_thread
-            spawn_context_thread(_speak_text_with_barge, name="voice-tts-fallback", args=(raw,)).start()
+            # Register before spawning so a stop in the scheduling gap still cuts this reply.
+            pipeline = _register_speak_pipeline()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            spawn_context_thread(_speak_text_with_barge, name="voice-tts-fallback", args=(raw, pipeline)).start()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         except ImportError:
+            if pipeline is not None:
+                _discard_speak_pipeline(pipeline)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             logger.warning("voice TTS skipped: hermes_cli.voice unavailable")
         except Exception as e:
+            if pipeline is not None:
+                _discard_speak_pipeline(pipeline)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             logger.warning("voice TTS dispatch failed: %s", e)
 
 

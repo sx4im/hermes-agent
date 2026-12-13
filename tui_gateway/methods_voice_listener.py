@@ -250,25 +250,52 @@ def _deliver_fd_transcript(text: str, owner: dict) -> None:
     _fd_emit(owner, "voice.transcript", {"stop_phrase": True, "text": text} if is_stop else {"text": text})
 
 
-def _speak_text_with_barge(text: str) -> None:
-    """speak_text registered in ``_fd_speak_pipelines`` so the listener can cut it / waits for it."""
-    from hermes_cli.voice import speak_text
-    stop, done = threading.Event(), threading.Event()
+def _register_speak_pipeline() -> tuple[threading.Event, threading.Event]:
+    """Register a speak pipeline's ``(stop, done)`` handle before its worker thread starts, so a
+    stop that lands while the worker is still unscheduled cuts this speech instead of missing it."""
+    pipeline = (threading.Event(), threading.Event())
     with _fd_listener_lock:
-        _fd_speak_pipelines.add((stop, done))
+        _fd_speak_pipelines.add(pipeline)
+    return pipeline
+
+
+def _discard_speak_pipeline(pipeline: tuple[threading.Event, threading.Event]) -> None:
+    """Drop a registered pipeline that will never speak (dispatch failed before the worker ran)."""
+    pipeline[1].set()
+    with _fd_listener_lock:
+        _fd_speak_pipelines.discard(pipeline)
+
+
+def _speak_text_with_barge(text: str, pipeline: tuple[threading.Event, threading.Event] | None = None) -> None:
+    """speak_text registered in ``_fd_speak_pipelines`` so the listener can cut it / waits for it.
+    Callers that reply before this runs pass a pipeline from ``_register_speak_pipeline``."""
+    stop, done = pipeline if pipeline is not None else _register_speak_pipeline()
+    try:
+        from hermes_cli.voice import speak_text
+    except BaseException:
+        _discard_speak_pipeline((stop, done))
+        raise
 
     def _speak():
         try:
-            speak_text(text, stop)
-        except TypeError:  # older wrapper without the stop_event parameter
-            speak_text(text)
+            if not stop.is_set():  # stopped before this thread was scheduled: never play
+                try:
+                    speak_text(text, stop)
+                except TypeError:  # older wrapper without the stop_event parameter
+                    if not stop.is_set():
+                        speak_text(text)
         finally:
             done.set()
             with _fd_listener_lock:
                 _fd_speak_pipelines.discard((stop, done))
     from agent.memory_provider import spawn_context_thread
-    spawn_context_thread(_speak, name="voice-tts-speak").start()
-    _arm_barge_listener_if_enabled(claim=False)  # playback never moves the mic off a running voice turn
+    try:
+        spawn_context_thread(_speak, name="voice-tts-speak").start()
+    except BaseException:
+        _discard_speak_pipeline((stop, done))
+        raise
+    if not stop.is_set():
+        _arm_barge_listener_if_enabled(claim=False)  # playback never moves the mic off a running voice turn
 
 
 def register(server) -> None:
