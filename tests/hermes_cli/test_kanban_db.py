@@ -2079,3 +2079,22 @@ def test_archive_non_running_task_does_not_attempt_termination(kanban_home):
             (t,),
         ).fetchone()
         assert row is None
+
+
+def test_worker_context_truncation_points_to_kanban_show(kanban_home):
+    """#169242: a capped body/comment must say where the full text lives.
+
+    ``kanban_show`` returns the uncapped task row and comments; without the
+    pointer a worker on a long card reads the truncation as unreadable and
+    blocks itself instead of fetching the rest.
+    """
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="long card", body="b" * 9000, assignee="a")
+        kb.add_comment(conn, t, "operator", "c" * 3000)
+        ctx = kb.build_worker_context(conn, t)
+    assert f"[truncated, 808 chars omitted — call kanban_show(task_id='{t}') for the full text]" in ctx
+    assert f"[truncated, 952 chars omitted — call kanban_show(task_id='{t}') for the full text]" in ctx
+
+    with kbc.connect() as conn:
+        short = kb.create_task(conn, title="short card", body="hello", assignee="a")
+        assert "truncated" not in kb.build_worker_context(conn, short)

@@ -47,14 +47,24 @@ def _relative_age(ts: Optional[int], now: Optional[int] = None) -> str:
     return f"{delta // 86400}d ago"
 
 
-def _ctx_cap(s: Optional[str], limit: int = _CTX_MAX_FIELD_BYTES) -> str:
-    """Truncate to ``limit`` chars with a visible ellipsis."""
+def _ctx_show_hint(task_id: Optional[str]) -> str:
+    """Where the uncapped text lives: ``kanban_show`` returns the full task
+    row, comments and runs, so a capped field is recoverable in one call.
+    Without this pointer a worker reads a truncated body as unreadable and
+    blocks itself instead of fetching the rest (#169242)."""
+    return f"call kanban_show(task_id='{task_id}') for the full text" if task_id else ""
+
+
+def _ctx_cap(s: Optional[str], limit: int = _CTX_MAX_FIELD_BYTES,
+             task_id: Optional[str] = None) -> str:
+    """Truncate to ``limit`` chars with a visible, actionable marker."""
     if not s:
         return ""
     s = s.strip()
     if len(s) <= limit:
         return s
-    return s[:limit] + f"… [truncated, {len(s) - limit} chars omitted]"
+    hint = _ctx_show_hint(task_id)
+    return s[:limit] + f"… [truncated, {len(s) - limit} chars omitted" + (f" — {hint}]" if hint else "]")
 
 
 def _ctx_stamp(ts: int, now: int) -> str:
@@ -64,23 +74,25 @@ def _ctx_stamp(ts: int, now: int) -> str:
     return f"{disp}, {age}" if age else disp
 
 
-def _ctx_metadata_line(metadata: Any) -> Optional[str]:
+def _ctx_metadata_line(metadata: Any, task_id: Optional[str] = None) -> Optional[str]:
     if not metadata:
         return None
     try:
-        return f"_metadata_: `{_ctx_cap(json.dumps(metadata, ensure_ascii=False, sort_keys=True))}`"
+        return f"_metadata_: `{_ctx_cap(json.dumps(metadata, ensure_ascii=False, sort_keys=True), task_id=task_id)}`"
     except Exception:
         return None
 
 
-def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
+def _ctx_tail(items: list, cap: int, noun: str,
+              task_id: Optional[str] = None) -> tuple[list, Optional[str]]:
     """Keep the newest ``cap`` items; describe the omitted head, if any."""
     omitted = max(0, len(items) - cap)
     if not omitted:
         return items, None
+    hint = _ctx_show_hint(task_id)
     return items[-cap:], (
         f"_({omitted} earlier {noun}{'s' if omitted != 1 else ''} "
-        f"omitted; showing most recent {cap})_"
+        f"omitted; showing most recent {cap}" + (f"; {hint})_" if hint else ")_")
     )
 
 
@@ -105,7 +117,7 @@ def _ctx_header(lines: list[str], task: Task) -> None:
     lines.append("")
     if task.body and task.body.strip():
         lines.append("## Body")
-        lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
+        lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES, task_id=task.id))
         lines.append("")
 
 
@@ -131,7 +143,7 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
     """Closed runs on this task (the active run is this worker), newest
     ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker."""
     all_prior = [r for r in _kb.list_runs(conn, task_id) if r.ended_at is not None]
-    shown, omitted_note = _ctx_tail(all_prior, _CTX_MAX_PRIOR_ATTEMPTS, "attempt")
+    shown, omitted_note = _ctx_tail(all_prior, _CTX_MAX_PRIOR_ATTEMPTS, "attempt", task_id=task_id)
     if not shown:
         return
     first_shown_idx = len(all_prior) - len(shown) + 1
@@ -145,10 +157,10 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
             f"### Attempt {first_shown_idx + offset} — {outcome} ({profile}, {_ctx_stamp(run.started_at, now)})"
         )
         if run.summary and run.summary.strip():
-            lines.append(_ctx_cap(run.summary))
+            lines.append(_ctx_cap(run.summary, task_id=task_id))
         if run.error and run.error.strip():
-            lines.append(f"_error_: {_ctx_cap(run.error)}")
-        meta_line = _ctx_metadata_line(run.metadata)
+            lines.append(f"_error_: {_ctx_cap(run.error, task_id=task_id)}")
+        meta_line = _ctx_metadata_line(run.metadata, task_id=task_id)
         if meta_line:
             lines.append(meta_line)
         lines.append("")
@@ -183,12 +195,12 @@ def _ctx_parent_results(lines: list[str], conn: sqlite3.Connection, task_id: str
         age = _relative_age(done_ts, now)
         lines.append(f"### {pid}" + (f" (completed {age})" if age else ""))
         if run is not None and run.summary and run.summary.strip():
-            lines.append(_ctx_cap(run.summary))
+            lines.append(_ctx_cap(run.summary, task_id=pid))
         elif pt.result:
-            lines.append(_ctx_cap(pt.result))
+            lines.append(_ctx_cap(pt.result, task_id=pid))
         else:
             lines.append("(no result recorded)")
-        meta_line = _ctx_metadata_line(run.metadata) if run is not None else None
+        meta_line = _ctx_metadata_line(run.metadata, task_id=pid) if run is not None else None
         if meta_line:
             lines.append(meta_line)
         lines.append("")
@@ -222,7 +234,7 @@ def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:
     worker" framing stops an operator-controlled HERMES_PROFILE like
     "hermes-system" being read as a system directive above an
     attacker-influenceable body (defense-in-depth)."""
-    shown, omitted_note = _ctx_tail(comments, _CTX_MAX_COMMENTS, "comment")
+    shown, omitted_note = _ctx_tail(comments, _CTX_MAX_COMMENTS, "comment", task_id=comments[0].task_id if comments else None)
     if not shown:
         return
     lines.append("## Comment thread")
@@ -235,5 +247,5 @@ def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:
         # author-forgery surface was already closed in #22435. See #22452.
         safe_author = (c.author or "").replace("`", "")
         lines.append(f"comment from worker `{safe_author}` at {_ctx_stamp(c.created_at, now)}:")
-        lines.append(_ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES))
+        lines.append(_ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES, task_id=c.task_id))
         lines.append("")
