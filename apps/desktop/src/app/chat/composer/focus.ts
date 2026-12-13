@@ -36,6 +36,11 @@ export interface FocusDetail {
 
 interface InsertDetail {
   mode: ComposerInsertMode
+  /** Session ids the insert was addressed to (plugin SDK only). Delivery is
+   *  deferred a tick, and the target (`main`) can switch chats in between, so
+   *  the claiming surface re-verifies it still owns one of these at delivery
+   *  (#169193). Absent for internal inserts and the active-composer address. */
+  sessionIds?: string[]
   target: ComposerTarget
   text: string
   /** Present when the caller wants an acknowledgement (plugin SDK
@@ -431,7 +436,11 @@ export const requestComposerInsert = (
  *  silent no-op. Internal callers keep the fire-and-forget form above. */
 export const requestComposerInsertAcked = (
   text: string,
-  { mode = 'block', target = 'active' }: { mode?: ComposerInsertMode; target?: ComposerTarget | 'active' } = {}
+  {
+    mode = 'block',
+    sessionIds,
+    target = 'active'
+  }: { mode?: ComposerInsertMode; sessionIds?: string[]; target?: ComposerTarget | 'active' } = {}
 ): Promise<boolean> => {
   const trimmed = text.trim()
   const pending = insertReplies
@@ -446,7 +455,13 @@ export const requestComposerInsertAcked = (
   return new Promise<boolean>(resolve => {
     pending.set(token, resolve)
 
-    dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolvedTarget, text: trimmed, token })
+    dispatch<InsertDetail>(INSERT_EVENT, {
+      mode,
+      ...(sessionIds?.length ? { sessionIds } : {}),
+      target: resolvedTarget,
+      text: trimmed,
+      token
+    })
 
     // No claimant (unmounted address, input disabled, mid-teardown) must not
     // strand the promise: settle false and drop the slot.
@@ -469,6 +484,14 @@ export const ackComposerInsert = (token: number | undefined, ok: boolean) => {
 
   window.dispatchEvent(new CustomEvent<InsertReplyDetail>(INSERT_REPLY_EVENT, { detail: { ok, token } }))
 }
+
+/** Delivery-time session check for an addressed insert (#169193): true when
+ *  the insert carries no session address (internal / active-composer) or the
+ *  claiming surface still owns one of the addressed ids. A surface that does
+ *  not match stays silent instead of acking false — another mounted surface
+ *  may own the session, and the ack timeout settles false when none does. */
+export const composerInsertSessionMatches = (sessionIds: string[] | undefined, ownedIds: string[]): boolean =>
+  !sessionIds?.length || sessionIds.some(id => ownedIds.includes(id))
 
 const INSERT_REPLY_TIMEOUT_MS = 50
 

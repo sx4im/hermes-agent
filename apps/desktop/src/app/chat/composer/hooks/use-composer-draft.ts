@@ -47,6 +47,7 @@ import {
 import {
   ackComposerInsert,
   type ComposerInsertMode,
+  composerInsertSessionMatches,
   focusComposerInput,
   getActiveComposer,
   markActiveComposer,
@@ -380,12 +381,29 @@ export function useComposerDraft({
       focusInput()
     }
 
-    const offInsert = onComposerInsertRequest(({ mode, target: requested, text, token }) => {
-      if (requested === target) {
-        // A tokened insert came from the plugin SDK — echo whether the text
-        // actually landed, so its promise never settles on a silent no-op.
-        ackComposerInsert(token, appendExternalText(text, mode))
+    const offInsert = onComposerInsertRequest(({ mode, sessionIds, target: requested, text, token }) => {
+      if (requested !== target) {
+        return
       }
+
+      // An addressed insert was resolved against the session showing at call
+      // time but delivered a tick later; if this surface has switched chats
+      // since, painting would drop the text into the wrong draft (#169193).
+      // Stay silent on a mismatch — another mounted surface may own the
+      // session, and the ack timeout settles false when none does. The owned
+      // ids mirror the draft bus below (runtime + stored; fresh-draft key
+      // while no session is open, so `'new'` is re-verified too).
+      const ownedIds = [sessionIdRef.current, activeQueueSessionKeyRef.current].filter((id): id is string =>
+        Boolean(id)
+      )
+
+      if (!composerInsertSessionMatches(sessionIds, ownedIds.length ? ownedIds : [freshDraftScope()])) {
+        return
+      }
+
+      // A tokened insert came from the plugin SDK — echo whether the text
+      // actually landed, so its promise never settles on a silent no-op.
+      ackComposerInsert(token, appendExternalText(text, mode))
     })
 
     return () => {

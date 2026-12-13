@@ -350,9 +350,9 @@ describe('host.composer draft facade', () => {
     const seen: string[] = []
 
     const onInsert = (event: Event) => {
-      const { mode, target, token } = (event as CustomEvent).detail
+      const { mode, sessionIds, target, token } = (event as CustomEvent).detail
 
-      seen.push(`insert:${mode}:${target}`)
+      seen.push(`insert:${mode}:${target}:${sessionIds?.join(',') ?? 'active'}`)
       // A mounted surface acknowledges the insert like the real composer does.
       ackComposerInsert(token, true)
     }
@@ -378,7 +378,14 @@ describe('host.composer draft facade', () => {
     expect([tileOk, activeOk]).toEqual([true, true])
     // A session id never resolves to the primary unless the primary shows it —
     // an absent tile drops the request rather than reaching the wrong pane.
-    expect(seen).toEqual(['insert:inline:tile:sess-1', 'insert:block:main', 'focus:tile:sess-1', 'focus:main'])
+    // The addressed insert carries its session ids so the claiming surface
+    // can re-verify at delivery (#169193); the active address carries none.
+    expect(seen).toEqual([
+      'insert:inline:tile:sess-1:sess-1',
+      'insert:block:main:active',
+      'focus:tile:sess-1',
+      'focus:main'
+    ])
   })
 
   it('falls back to the persisted stash, keyed by the stored id, when no surface answers', async () => {

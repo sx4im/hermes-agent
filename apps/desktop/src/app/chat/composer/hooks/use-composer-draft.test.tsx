@@ -23,7 +23,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { useComposerActions } from '../../hooks/use-composer-actions'
 import type { QueueEditState } from '../composer-utils'
-import { type ComposerTarget, getActiveComposer, markActiveComposer } from '../focus'
+import { type ComposerTarget, getActiveComposer, markActiveComposer, requestComposerInsertAcked } from '../focus'
 import { caretOffsetInEditor, composerPlainText } from '../rich-editor'
 import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
@@ -969,5 +969,51 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
     act(() => draft.focusInput())
     act(() => draft.clearDraft())
     expect(draft.editorRef.current?.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
+  })
+})
+
+describe('useComposerDraft — addressed insert verifies the session at delivery (#169193)', () => {
+  let draft!: ReturnType<typeof useComposerDraft>
+
+  function Draft({ sessionId }: { sessionId: string }) {
+    draft = useComposerDraft({
+      activeQueueSessionKey: sessionId,
+      focusKey: null,
+      inputDisabled: false,
+      queueEditRef: { current: null },
+      sessionId
+    })
+
+    return <div contentEditable data-slot="composer-rich-input" ref={draft.editorRef} tabIndex={0} />
+  }
+
+  afterEach(() => {
+    cleanup()
+    clearSessionDraft('insert-a')
+    clearSessionDraft('insert-b')
+    mainComposerScope.clear()
+    markActiveComposer('main')
+  })
+
+  it('does not paint into the next chat when the primary switches before delivery', async () => {
+    const { rerender } = render(<Draft sessionId="insert-a" />)
+
+    // Addressed to session A while A is showing; delivery is deferred a tick.
+    const pending = requestComposerInsertAcked('for A only', { sessionIds: ['insert-a'], target: 'main' })
+
+    // The primary switches to B before the insert event fires.
+    rerender(<Draft sessionId="insert-b" />)
+
+    await expect(pending).resolves.toBe(false)
+    expect(draft.draftRef.current).not.toContain('for A only')
+  })
+
+  it('still paints when the addressed session is showing at delivery', async () => {
+    render(<Draft sessionId="insert-a" />)
+
+    await expect(
+      requestComposerInsertAcked('for A only', { sessionIds: ['insert-a'], target: 'main' })
+    ).resolves.toBe(true)
+    expect(draft.draftRef.current).toContain('for A only')
   })
 })

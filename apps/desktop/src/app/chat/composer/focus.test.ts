@@ -6,6 +6,7 @@ import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import {
   ackComposerInsert,
   blurComposerInput,
+  composerInsertSessionMatches,
   focusComposerInput,
   getActiveComposer,
   markActiveComposer,
@@ -509,6 +510,31 @@ describe('insert acknowledgement', () => {
     mountInsert('tile:sess-a', seen)
     await expect(requestComposerInsertAcked(' snippet ', { target: 'tile:sess-a' })).resolves.toBe(true)
     expect(seen).toEqual(['snippet'])
+  })
+
+  it('carries the addressed session ids to the claiming surface', async () => {
+    const seen: (string[] | undefined)[] = []
+
+    disposer.push(
+      onComposerInsertRequest(detail => {
+        if (detail.target === 'main') {
+          seen.push(detail.sessionIds)
+          ackComposerInsert(detail.token, composerInsertSessionMatches(detail.sessionIds, ['sess-a']))
+        }
+      })
+    )
+
+    await expect(
+      requestComposerInsertAcked('hello', { sessionIds: ['sess-a'], target: 'main' })
+    ).resolves.toBe(true)
+    expect(seen).toEqual([['sess-a']])
+  })
+
+  it('session match: unaddressed inserts claim anywhere, addressed only for an owned id', () => {
+    expect(composerInsertSessionMatches(undefined, ['sess-b'])).toBe(true)
+    expect(composerInsertSessionMatches([], ['sess-b'])).toBe(true)
+    expect(composerInsertSessionMatches(['sess-a'], ['sess-a', 'stored-a'])).toBe(true)
+    expect(composerInsertSessionMatches(['sess-a'], ['sess-b'])).toBe(false)
   })
 
   it('resolves false when no surface claims it', async () => {
