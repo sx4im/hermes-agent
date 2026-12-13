@@ -583,6 +583,72 @@ def _live_pin(store, lockfile):
     return live
 
 
+def _gc_venv_entries(store_root: Path) -> set[str]:
+    """Store entries a live venv's ``pyvenv.cfg`` ``home`` still resolves into.
+
+    A venv is neither a facts owner nor a launcher, so without this the shared
+    base interpreter of every PM-built generation reads as garbage and GC
+    deletes it under all of them at once (#169174). Scan the venv locations PM
+    owns: dependency generations and PM-runtime generations under every install
+    state, plus this checkout's own venv. Fail closed on a candidate that
+    cannot be inspected: an incomplete scan must not authorize deletion.
+    """
+    from pm.environments import base_venv, installs_root, named_install_state_dir
+    from pm.filesystem import native
+    from pm.paths import install_root
+
+    store = Path(native(store_root.resolve()))
+
+    def children(directory: Path) -> list[Path]:
+        try:
+            return list(directory.iterdir())
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            raise OSError(f"Cannot scan venv directory: {directory}") from exc
+
+    states = {state for root in {installs_root(), store.parent / "installs"}
+              for state in children(root) if state.is_dir()}
+    if (named := named_install_state_dir()) is not None:
+        states.add(named)
+    configs = []
+    for state in states:
+        configs += [generation / "venv" / "pyvenv.cfg"
+                    for generation in children(state / "environments")]
+        configs += [generation / "pyvenv.cfg"
+                    for generation in children(state / "pm-runtime" / "generations")]
+    root = install_root()
+    configs += [venv / "pyvenv.cfg" for venv in {base_venv(root), root / "venv", root / ".venv"}]
+
+    entries = set()
+    for config in dict.fromkeys(configs):
+        try:
+            lines = config.read_text(encoding="utf-8-sig").splitlines()
+        except FileNotFoundError:
+            continue  # A generation without a venv references nothing.
+        except OSError as exc:
+            raise OSError(f"Cannot inspect venv: {config}") from exc
+        except ValueError:
+            continue  # Not UTF-8: no PM-built venv writes that.
+        home = ""
+        for line in lines:
+            key, separator, value = line.partition("=")
+            if separator and key.strip().lower() == "home":
+                home = value.strip()
+        if not home:
+            continue
+        base = Path(native(home))
+        if not base.is_absolute():
+            base = config.parent / base
+        try:
+            relative = Path(native(base.resolve())).relative_to(store)
+        except ValueError:
+            continue  # A venv built on a foreign interpreter keeps nothing here.
+        if relative.parts:
+            entries.add(relative.parts[0])
+    return entries
+
+
 def _gc_store(store, facts) -> tuple[int, int]:
     """The sweep core shared by `pm gc` and `pm bundle`.
 
@@ -606,6 +672,7 @@ def _gc_store(store, facts) -> tuple[int, int]:
         facts.forget(RETIRED_DEFAULTS)
         facts.drop_dead_pins(_live_pin(store, _lockfile()))
         keep = facts.entries_in_use()
+        keep.update(_gc_venv_entries(store.root))
         collect_partials(partials_dir)
         removed += _reclaim_set_aside(store)
         for item in sorted(store.root.iterdir()):
