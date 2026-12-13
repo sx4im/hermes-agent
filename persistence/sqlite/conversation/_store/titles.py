@@ -106,7 +106,7 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
     if new_rank is not None and current["title"] is not None and _title_rank(current["title_source"]) >= new_rank:
         return []
     if title:
-        cleared = _resolve_title_conflict(holder, conn, session_id, title)
+        cleared = _resolve_title_conflict(holder, conn, session_id, title, source=source)
         if cleared:
             affected.append(cleared)
     # CAS on the values just read (``IS`` is NULL-safe): a concurrent write between
@@ -118,7 +118,7 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
     return [*affected, session_id] if changed else affected
 
 
-def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: str) -> Optional[str]:
+def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: str, *, source: str) -> Optional[str]:
     """Free ``title`` for ``session_id`` inside the caller's write transaction, or raise
     ValueError when another session legitimately holds it. The one place the uniqueness
     rule lives, shared by renames and the API server's create-with-title. Returns the id
@@ -152,6 +152,17 @@ def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: s
             "UPDATE sessions SET title = NULL, title_source = NULL WHERE id = ?",
             (conflict_id,),
         )
+        return conflict_id
+    # An archived holder is invisible in the sidebar, so a manual rename cannot
+    # free its title from the UI (#169404). Suffix the archived row instead of
+    # failing; its title_source is kept, so unarchiving shows the suffixed name.
+    # User renames only (auto titles keep their "#N" fallback), and never the
+    # canonical Bot Chat, whose archived-but-unreleased row still holds the name.
+    if source == TITLE_SOURCE_USER and conflict["archived"] and title != CANONICAL_BOT_CHAT_TITLE:
+        suffix = " (archived)"
+        archived_title = next_title_in_lineage(
+            conn, f"{title[:MAX_TITLE_LENGTH - len(suffix)].rstrip()}{suffix}")
+        conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (archived_title, conflict_id))
         return conflict_id
     raise ValueError(f"Title '{title}' is already in use by session {conflict_id}")
 

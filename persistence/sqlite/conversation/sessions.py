@@ -479,7 +479,7 @@ class SQLiteSessionRepository:
                 clean_title = sanitize_title(str(title))
                 if clean_title:
                     try:
-                        _resolve_title_conflict(holder, conn, session_id, clean_title)
+                        _resolve_title_conflict(holder, conn, session_id, clean_title, source=TITLE_SOURCE_USER)
                     except ValueError as exc:  # the DB's uniqueness rule; undo the INSERT
                         conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
                         return None, ("title", str(exc))

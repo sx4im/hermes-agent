@@ -13,12 +13,14 @@ from persistence.sqlite.conversation._store.sessions import (
     end_session,
     get_session,
     list_sessions_rich,
+    set_session_archived,
     set_session_hidden,
 )
 from persistence.sqlite.conversation._store.titles import (
     get_next_title_in_lineage,
     resolve_session_by_title,
     sanitize_title,
+    set_auto_title,
     set_session_title,
 )
 
@@ -84,6 +86,47 @@ class TestSessionTitle:
         assert resolve_session_by_title(db, "Canada") == "real"
         append_message(db, "ghost", "user", "late first message")
         assert get_session(db, "ghost")["message_count"] == 1
+
+
+    def test_manual_rename_suffixes_archived_holder(self, db):
+        """#169404: an archived holder is invisible in the sidebar, so a manual
+        rename to its title succeeds and the archived row keeps a suffixed name."""
+        create_session(db, "old", "discord")
+        append_message(db, "old", "user", "thread")
+        set_session_title(db, "old", "Finance")
+        set_session_archived(db, "old", True)
+        create_session(db, "taken", "cli")
+        set_session_title(db, "taken", "Finance (archived)")
+        create_session(db, "real", "desktop")
+        append_message(db, "real", "user", "Hello")
+
+        assert set_session_title(db, "real", "Finance")
+        assert get_session(db, "real")["title"] == "Finance"
+        assert get_session(db, "old")["title"] == "Finance (archived) #2"
+        assert get_session(db, "old")["archived"]
+        assert resolve_session_by_title(db, "Finance") == "real"
+
+    def test_auto_title_does_not_suffix_archived_holder(self, db):
+        create_session(db, "old", "discord")
+        append_message(db, "old", "user", "thread")
+        set_session_title(db, "old", "Finance")
+        set_session_archived(db, "old", True)
+        create_session(db, "real", "desktop")
+        with pytest.raises(ValueError, match="already in use"):
+            set_auto_title(db, "real", "Finance", source="llm")
+        assert get_session(db, "old")["title"] == "Finance"
+
+    def test_manual_rename_never_suffixes_archived_bot_chat(self, db):
+        """An archived-but-unreleased canonical Bot Chat still holds its name."""
+        create_session(db, "bot", "desktop")
+        append_message(db, "bot", "user", "hi")
+        set_session_title(db, "bot", "Bot Chat")
+        db._conn.execute("UPDATE sessions SET archived = 1, auto_archived = 1 WHERE id = 'bot'")
+        db._conn.commit()
+        create_session(db, "real", "desktop")
+        with pytest.raises(ValueError, match="already in use"):
+            set_session_title(db, "real", "Bot Chat")
+        assert get_session(db, "bot")["title"] == "Bot Chat"
 
 
 class TestSessionTitleIndexRepair:
