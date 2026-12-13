@@ -275,13 +275,26 @@ export async function resolveDurableRowId(
 }
 
 /**
+ * Inline preview refs (`blob:` / `data:` markdown or bare URLs) are
+ * session-local display sources: the gateway cannot stage them, and sending
+ * one as wire text leaks the literal markdown into the prompt (#169131).
+ * Bubbles stored before the bubble ref switched to the server `@image:`
+ * path can still carry them, so drop them here.
+ */
+function isInlinePreviewRef(ref: string): boolean {
+  return /^(?:blob|data):/i.test(ref) || /^!\[[^\]]*\]\((?:blob|data):/i.test(ref)
+}
+
+/**
  * Re-attach a source turn's original refs to its resubmitted prompt. File refs
  * ride the wire text exactly as the composer sends them (`buildContextText`);
  * image refs are staged separately so a persisted host path never reaches an
  * admission that only accepts its own image cache.
  */
 function retryWireText(text: string, refs: readonly string[] | undefined, hasImage: boolean): string {
-  return [refs?.join('\n'), text].filter(Boolean).join('\n\n') || (hasImage ? 'What do you see in this image?' : '')
+  const wireRefs = refs?.filter(ref => !isInlinePreviewRef(ref))
+
+  return [wireRefs?.join('\n'), text].filter(Boolean).join('\n\n') || (hasImage ? 'What do you see in this image?' : '')
 }
 
 /** Filesystem paths behind `@image:` refs. Inline previews (`blob:` / `data:`)
@@ -450,9 +463,9 @@ export async function runRewindSubmit(
   // inline. `legacyWire` also flips if a real legacy peer rejects the canonical
   // fields at admission (version skew), so the retry matches its contract.
   const allRefs = attachmentRefs ?? []
-  const fileRefs = allRefs.filter(ref => !ref.startsWith('@image:'))
+  const fileRefs = allRefs.filter(ref => !ref.startsWith('@image:') && !isInlinePreviewRef(ref))
   const imagePaths = retryImagePaths(attachmentRefs)
-  const hasImages = allRefs.some(ref => ref.startsWith('@image:'))
+  const hasImages = allRefs.some(ref => ref.startsWith('@image:') || isInlinePreviewRef(ref))
   let legacyWire = !serverOwnsComposerQueue(recovery?.storedSessionId ?? sessionId)
   let canonicalImagesStaged = false
   let legacyImagesStagedFor: string | null = null

@@ -237,8 +237,12 @@ export function optimisticAttachmentRef(attachment: ComposerAttachment): string 
   if (attachment.kind === 'image') {
     // Object-URL previews from OS drops take precedence over the path ref:
     // markdown image keeps them out of the data-URL extract path while still
-    // rendering inline in the optimistic bubble (#63682).
-    if (attachment.previewUrl?.startsWith('blob:')) {
+    // rendering inline in the optimistic bubble (#63682). Once the image is
+    // attached to a session, `path` is the server-side copy and must win:
+    // a blob: ref stored on the bubble is session-local, so a later
+    // retry/regenerate cannot stage it and would send the markdown as text
+    // (#169131).
+    if (attachment.previewUrl?.startsWith('blob:') && !attachment.attachedSessionId) {
       // Percent-encode the alt text: a filename with `]` or parens in it would
       // otherwise break the Markdown-image form the directive parser matches
       // below, and the raw expression would leak into visible text (#123368).

@@ -113,6 +113,23 @@ describe('optimisticAttachmentRef', () => {
     expect(ref).toBe(`![shot%5B1%5D.png](${blobUrl})`)
   })
 
+  it('stores the server @image: ref once a blob-preview image is attached (#169131)', () => {
+    const ref = optimisticAttachmentRef(
+      attachment({
+        kind: 'image',
+        label: 'image_452606.png',
+        detail: '/tmp/image_452606.png',
+        path: '/profile/cache/images/image_452606.png',
+        previewUrl: 'blob:file:///b60da556-0000-4000-8000-000000000000',
+        attachedSessionId: 'session-1'
+      })
+    )
+
+    // The bubble ref is what retry/regenerate stages from; a blob: markdown
+    // ref cannot be staged and leaked into the resent prompt as literal text.
+    expect(ref).toBe('@image:/profile/cache/images/image_452606.png')
+  })
+
   it('passes non-image attachments straight through to attachmentDisplayText', () => {
     expect(optimisticAttachmentRef(attachment({ kind: 'file', refText: '@file:src/a.ts', previewUrl: DATA_URL }))).toBe(
       '@file:src/a.ts'

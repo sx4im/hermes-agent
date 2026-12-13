@@ -1184,6 +1184,42 @@ describe('failed-turn notice retry payload', () => {
     expect(params.attachments).toEqual([{ path: '/profile/cache/images/shot.png', mime: 'image/png' }])
   })
 
+  it('never sends a stored blob: preview ref as prompt text (#169131)', async () => {
+    const plan = planReload(
+      [
+        row('u1', 'user', 'look at this', {
+          attachmentRefs: ['![image_452606.png](blob:file:///b60da556-0000-4000-8000-000000000000)']
+        }),
+        row('a1', 'assistant', '', { error: 'provider down' })
+      ],
+      'a1'
+    )!
+
+    expect(plan.sourceText).toBe('look at this')
+
+    const request = vi.fn(async () => ({ status: 'streaming' }))
+
+    await runRewindSubmit(
+      request as never,
+      'session',
+      plan.text,
+      plan.truncateOrdinal,
+      plan.truncateMessageId,
+      false,
+      undefined,
+      plan.truncateRowId,
+      plan.sourceText,
+      undefined,
+      plan.confirmDeepTruncate,
+      plan.submissionId,
+      plan.attachmentRefs
+    )
+
+    const [, params] = submitCall(request)!
+    expect(params.text).toBe('look at this')
+    expect(params.text).not.toContain('blob:')
+  })
+
   it('recovers a stale legacy runtime when image.attach reports session not found', async () => {
     const plan = imageRetryPlan()
     const onSessionRecovered = vi.fn()
