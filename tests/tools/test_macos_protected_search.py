@@ -7,7 +7,12 @@ import pytest
 from tools.builtin.files import search as file_search
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files.operations import ShellFileOperations
-from tools.builtin.files.search import _macos_protected_search_exclusions
+from tools.builtin.files.search import (
+    _extract_unreadable_paths,
+    _is_permission_only_error,
+    _macos_protected_search_exclusions,
+    _rg_protected_exclusion_glob,
+)
 
 
 class RecordingEnvironment:
@@ -106,7 +111,7 @@ def test_remote_backend_never_prunes(tmp_path, monkeypatch):
     result = ops.search("*.txt", path=str(home), target="files")
 
     rg_command = _rg_files_commands(env.commands)[0]
-    assert "!Downloads/**" not in rg_command
+    assert "Downloads" not in rg_command
     assert result.warning is None
 
 
@@ -142,8 +147,8 @@ def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkey
     command = commands[0]
     assert command.startswith("set -o pipefail; cd '/' && ")
     assert "--sortr=modified" in command
-    assert "'!Users/alice/Downloads/**'" in command
-    assert "'!repo/Downloads/**'" not in command
+    assert "'!/Users/alice/Downloads'" in command
+    assert "repo/Downloads" not in command
     assert "'Users/alice' 'repo'" in command
     assert result.files == [
         "/repo/Downloads/visible.txt",
@@ -194,3 +199,34 @@ def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypat
     paths = [match.path for match in result.matches]
     assert any("visible.txt" in path for path in paths)
     assert all("protected.txt" not in path for path in paths)
+
+
+def test_operation_not_permitted_diagnostics_are_permission_only():
+    """macOS TCC reports EPERM, not EACCES, for protected folders (#169353)."""
+    diagnostics = (
+        "rg: /Users/alice/Library/Messages: Operation not permitted (os error 1)\n"
+        "rg: /Users/alice/Library/Caches/com.apple.ap.adprivacyd: "
+        "Operation not permitted (os error 1)"
+    )
+
+    assert _is_permission_only_error(diagnostics)
+    assert _extract_unreadable_paths(diagnostics) == [
+        "/Users/alice/Library/Messages",
+        "/Users/alice/Library/Caches/com.apple.ap.adprivacyd",
+    ]
+
+
+def test_protected_exclusion_glob_prunes_the_directory_itself():
+    # Absolute root: suffix directory glob (``!Library/**`` matched nothing
+    # and still descended); nested same-name folders stay searchable.
+    assert _rg_protected_exclusion_glob(
+        "/Users/alice", "Library", "/Users/alice/Library"
+    ) == "!**/alice/Library"
+    assert _rg_protected_exclusion_glob(
+        "/Users", "alice/Library", "/Users/alice/Library"
+    ) == "!**/alice/Library"
+    # ``.`` root is anchored to the cwd; a relative root prefixes its paths.
+    assert _rg_protected_exclusion_glob(".", "Library", "/Users/alice/Library") == "!/Library"
+    assert _rg_protected_exclusion_glob(
+        "alice", "Library", "/Users/alice/Library"
+    ) == "!alice/Library"

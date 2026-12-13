@@ -66,6 +66,31 @@ def _macos_protected_search_exclusions(
     return exclusions
 
 
+def _rg_glob_escape(value: str) -> str:
+    return re.sub(r"([\\*?\[\]{}])", r"\\\1", value)
+
+
+def _rg_protected_exclusion_glob(root: str, relative: str, absolute: str) -> str:
+    """Directory glob pruning one protected folder from an rg run.
+
+    ``!<dir>/**`` excludes the contents but rg still descends into the
+    directory itself (and, with an absolute root, matches nothing at all),
+    so TCC-protected folders still error. A directory glob prunes the walk,
+    but rg matches globs against the path as presented: anchored to the cwd
+    for a ``.`` root, root-prefixed for a relative root, and by suffix for an
+    absolute root (``**`` cannot match the first path component, so it is
+    dropped — ``**/alice/Library`` still spares a nested ``work/Library``).
+    """
+    root = posixpath.normpath(root)
+    if root == ".":
+        return f"!/{_rg_glob_escape(relative)}"
+    if posixpath.isabs(root):
+        parts = [part for part in posixpath.normpath(absolute).split("/") if part]
+        suffix = "/".join(parts[1:]) if len(parts) > 1 else parts[0]
+        return f"!**/{_rg_glob_escape(suffix)}"
+    return f"!{_rg_glob_escape(root)}/{_rg_glob_escape(relative)}"
+
+
 # --- Filename-walk admission: one walk per (backend, root) at a time --------------
 
 _FILENAME_SEARCH_ADMISSION = threading.Condition()
@@ -190,7 +215,8 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
 
 
 # One unreadable-path diagnostic, in every shape the search lanes produce:
-#   rg:   ``rg: <path>: Permission denied (os error 13)``
+#   rg:   ``rg: <path>: Permission denied (os error 13)`` — macOS TCC instead
+#         reports ``Operation not permitted (os error 1)`` for protected folders
 #   rg modified-sort walk: ``rg: <path>: IO error for operation on <path>: Permission denied (os error 13)``
 #   grep: ``grep: <path>: Permission denied`` (no ``(os error N)`` suffix)
 #   find: ``find: '<path>': Permission denied`` (pruned grep lane; GNU find quotes the
@@ -200,7 +226,8 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
 # (the engine binary itself is not executable) is a failed invocation, not a skip.
 _PERMISSION_DENIED_RE = re.compile(
     r"^(?P<tool>rg|grep|find): (?P<path>.+?): "
-    r"(?:IO error for operation on .+?: )?Permission denied(?: \(os error \d+\))?$")
+    r"(?:IO error for operation on .+?: )?(?:Permission denied|Operation not permitted)"
+    r"(?: \(os error \d+\))?$")
 
 
 _SHELL_EXEC_FAILURE_CODES = frozenset({126, 127})
@@ -852,10 +879,12 @@ class Searcher:
         return any(part.startswith(".") and part not in (".", "..") for part in root.replace("\\", "/").split("/"))
 
     def _rg_exclusion_globs(self, path: str) -> list[str]:
-        """``--glob '!<dir>/**'`` pairs excluding protected dirs from an rg run."""
+        """``--glob`` pairs pruning protected dirs from an rg run."""
         out: list[str] = []
         for item in self._macos_search_exclusions(path):
-            out.extend(["--glob", self.shell.quote(f"!{item}/**")])
+            absolute = posixpath.normpath(posixpath.join(path, item))
+            glob = _rg_protected_exclusion_glob(path, item, absolute)
+            out.extend(["--glob", self.shell.quote(glob)])
         return out
 
     def _path_exists_probe(self, path: str) -> ExecuteResult:
@@ -1320,13 +1349,14 @@ class Searcher:
                 for root in roots]
             scoped_common = posixpath.commonpath(absolute_roots)
             command_roots = [posixpath.relpath(root, scoped_common) for root in absolute_roots]
+            # cwd is the common ancestor, so an anchored directory glob prunes.
             exclusion_terms = [
-                f"--glob {self.shell.quote(f'!{posixpath.relpath(absolute, scoped_common)}/**')}"
+                f"--glob {self.shell.quote('!/' + _rg_glob_escape(posixpath.relpath(absolute, scoped_common)))}"
                 for _r, _rel, absolute in effective_exclusions]
         else:
             exclusion_terms = [
-                f"--glob {self.shell.quote(f'!{relative}/**')}"
-                for _r, relative, _abs in effective_exclusions]
+                f"--glob {self.shell.quote(_rg_protected_exclusion_glob(root, relative, absolute))}"
+                for root, relative, absolute in effective_exclusions]
         exclusion_globs = " ".join(dict.fromkeys(exclusion_terms))
         exclusion_args = f" {exclusion_globs}" if exclusion_globs else ""
         rg_executable = rg_executable or self.shell.resolve_command("rg")
