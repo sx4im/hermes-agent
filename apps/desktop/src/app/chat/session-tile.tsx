@@ -63,7 +63,7 @@ import {
 } from '@/store/session'
 import { sessionNeedsInput } from '@/store/session-card-wait'
 import { isSessionRemovalPending } from '@/store/session-removal'
-import { requestForSessionProfile } from '@/store/session-request-router'
+import { requestForSessionProfile, type SessionOwnerRoute } from '@/store/session-request-router'
 import {
   $botChatScopes,
   $sessionStates,
@@ -87,7 +87,7 @@ import { SessionDraftTitle } from './session-draft-title'
 import { startSessionDrag } from './session-drag'
 import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
-import { tileOwnerRoute } from './session-tile-owner'
+import { tabMenuOwnerRoute, tileOwnerRoute } from './session-tile-owner'
 import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
@@ -886,6 +886,7 @@ export function stackSessionTilesIntoMain(): void {
  *  Same class as the TreeGroup fix (#72245): derive narrowly, bail out unless
  *  the derived values change. */
 function useTileMenuRow(storedSessionId: string): {
+  ownerRoute?: SessionOwnerRoute
   pinId: string
   profile?: string
   renameable: boolean
@@ -893,16 +894,22 @@ function useTileMenuRow(storedSessionId: string): {
 } {
   const cache = useRef<{
     key: string
-    value: { pinId: string; profile?: string; renameable: boolean; title: string }
+    value: { ownerRoute?: SessionOwnerRoute; pinId: string; profile?: string; renameable: boolean; title: string }
   } | null>(null)
 
   const subscribe = useCallback((onChange: () => void) => {
     const offSessions = $sessions.listen(onChange)
+    const offCron = $cronSessions.listen(onChange)
+    const offMessaging = $messagingSessions.listen(onChange)
+    const offUnlisted = $unlistedSessionOwnerRows.listen(onChange)
     const offTree = $projectTree.listen(onChange)
     const offTiles = $sessionTiles.listen(onChange)
 
     return () => {
       offSessions()
+      offCron()
+      offMessaging()
+      offUnlisted()
       offTree()
       offTiles()
     }
@@ -913,11 +920,15 @@ function useTileMenuRow(storedSessionId: string): {
     const pinId = stored ? sessionPinId(stored) : storedSessionId
     const title = tileTitle(storedSessionId)
     const profile = stored?.profile
+    const ownerRoute = tabMenuOwnerRoute($sessionTiles.get(), ownerLookupSessionRows(), stored, storedSessionId)
     const renameable = workspaceSessionRenameable(tileWorkspaceScope(storedSessionId))
-    const key = `${pinId}\u0000${title}\u0000${profile ?? ''}\u0000${renameable}`
+    const ownerKey = ownerRoute
+      ? `${ownerRoute.connectionId}\u0000${ownerRoute.profile}\u0000${ownerRoute.targetProfile ?? ''}`
+      : ''
+    const key = `${pinId}\u0000${title}\u0000${profile ?? ''}\u0000${renameable}\u0000${ownerKey}`
 
     if (cache.current?.key !== key) {
-      cache.current = { key, value: { pinId, profile, renameable, title } }
+      cache.current = { key, value: { ownerRoute, pinId, profile, renameable, title } }
     }
 
     return cache.current.value
@@ -940,7 +951,7 @@ interface SessionTabMenuTarget {
  *  generic over stored ids, primary included). One source for the right-click
  *  menu and the phone picker's button menu, so the two never drift. */
 function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneId }: SessionTabMenuTarget) {
-  const { pinId, profile, renameable, title } = useTileMenuRow(storedSessionId)
+  const { ownerRoute, pinId, profile, renameable, title } = useTileMenuRow(storedSessionId)
   const pinnedSessionIds = useStore($pinnedSessionIds)
   const pinned = pinnedSessionIds.includes(pinId)
 
@@ -951,6 +962,7 @@ function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneI
     onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),
     onHideTabBar,
     onPin: () => (pinned ? unpinSession(pinId) : pinSession(pinId)),
+    ownerRoute,
     pinned,
     profile,
     renameable,

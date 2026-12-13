@@ -1,5 +1,9 @@
 import { knownSessionOwner } from '@/store/session'
-import type { SessionOwnerRoute, SessionOwnerScope } from '@/store/session-request-router'
+import {
+  sessionOwnerRouteFromRow,
+  type SessionOwnerRoute,
+  type SessionOwnerScope
+} from '@/store/session-request-router'
 import type { SessionTile } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -34,4 +38,20 @@ export function tileOwnerRoute(
     profile: owner.profile,
     ...(owner.targetProfile ? { targetProfile: owner.targetProfile } : {})
   }
+}
+
+/**
+ * The owner route a session TAB's menu must carry. The main tab has no tile,
+ * and a secondary tab's row may live only in the project tree (outside the
+ * owner-lookup slices), so fall back to that stored row's connection tag.
+ * Without a route the Move-to-project submenu defaults to the local
+ * connection and omits a remote chat's projects (#169367).
+ */
+export function tabMenuOwnerRoute(
+  tiles: readonly SessionTile[],
+  rows: readonly SessionInfo[],
+  storedRow: SessionInfo | undefined,
+  storedSessionId: string
+): SessionOwnerRoute | undefined {
+  return tileOwnerRoute(tiles, rows, storedSessionId) ?? sessionOwnerRouteFromRow(storedRow)
 }

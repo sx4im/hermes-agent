@@ -4,7 +4,7 @@ import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/se
 import type { SessionTile } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
-import { tileOwnerRoute } from './session-tile-owner'
+import { tabMenuOwnerRoute, tileOwnerRoute } from './session-tile-owner'
 
 const row = (over: Partial<SessionInfo>): SessionInfo => over as SessionInfo
 
@@ -67,5 +67,42 @@ describe('tileOwnerRoute', () => {
   it('is undefined for an untagged session, preserving ambient routing', () => {
     expect(tileOwnerRoute([], [row({ id: 's1' })], 's1')).toBeUndefined()
     expect(tileOwnerRoute([], [], 'missing')).toBeUndefined()
+  })
+})
+
+describe('tabMenuOwnerRoute', () => {
+  beforeEach(() => {
+    _resetSessionOwnerHintsForTests()
+  })
+
+  it('routes a remote main tab to its connection, not the same-named local profile', () => {
+    // The main tab has no tile; a bare profile would default Move to project
+    // to the local connection and omit the remote projects (#169367).
+    const route = tabMenuOwnerRoute(
+      [],
+      [
+        row({ connection_id: 'local', id: 'local-chat', profile: 'default' }),
+        row({ connection_id: 'remote-box', id: 'remote-chat', profile: 'default' })
+      ],
+      row({ connection_id: 'remote-box', id: 'remote-chat', profile: 'default' }),
+      'remote-chat'
+    )
+
+    expect(route).toEqual({ connectionId: 'remote-box', profile: 'default' })
+  })
+
+  it('falls back to a project-tree stored row outside the owner-lookup slices', () => {
+    const route = tabMenuOwnerRoute(
+      [tile({ storedSessionId: 'remote-chat' })],
+      [],
+      row({ connection_id: 'remote-box', id: 'remote-chat', profile: 'default' }),
+      'remote-chat'
+    )
+
+    expect(route).toEqual({ connectionId: 'remote-box', profile: 'default' })
+  })
+
+  it('is undefined for an untagged local tab, preserving the local default', () => {
+    expect(tabMenuOwnerRoute([], [], row({ id: 'local-chat', profile: 'default' }), 'local-chat')).toBeUndefined()
   })
 })
