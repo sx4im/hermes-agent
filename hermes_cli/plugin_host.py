@@ -538,6 +538,8 @@ class PluginHost:
             return self._serve_facade(params)
         if method == "session_event":
             return self._serve_session_event(params)
+        if method == "broadcast_event":
+            return self._serve_broadcast_event(params)
         if method == "dispose":
             handle = self._handles.pop(int(params["handle"]), None)
             if handle is not None:
@@ -585,20 +587,24 @@ class PluginHost:
         result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 
-    def _serve_session_event(self, params: dict[str, Any]) -> bool:
-        """A hosted plugin's ``emit_plugin_session_event``: looked up in this host's profile, the one
-        every plugin it runs belongs to (a plugin thread's call has no caller scope of its own).
-
-        Sent as the plugin whose code made the call (``plugin``, in its load ``load``); False, as before
-        this was forwarded, unless that load is the plugin's current one and ``plugin_id`` is its own."""
-        from hermes_cli.plugin_events import emit_plugin_session_event
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    def _hosted_sender_ok(self, params: dict[str, Any], kind: str) -> bool:
+        """Sent as the plugin whose code made the call (``plugin``, in its load ``load``); False unless
+        that load is the plugin's current one and ``plugin_id`` is its own."""
         plugin = str(params.get("plugin") or "")
         ctx = self._contexts.get(plugin)
-        if ctx is None or getattr(ctx, "plugin_id", None) != params.get("plugin_id") \
-                or params.get("load") != self._loads.get(plugin):
-            logger.warning("Plugin host session event %r refused: sender %r (load %r) is not that loaded plugin",
-                           params.get("plugin_id"), params.get("plugin"), params.get("load"))
+        if ctx is not None and getattr(ctx, "plugin_id", None) == params.get("plugin_id") \
+                and params.get("load") == self._loads.get(plugin):
+            return True
+        logger.warning("Plugin host %s %r refused: sender %r (load %r) is not that loaded plugin",
+                       kind, params.get("plugin_id"), params.get("plugin"), params.get("load"))
+        return False
+
+    def _serve_session_event(self, params: dict[str, Any]) -> bool:
+        """A hosted plugin's ``emit_plugin_session_event``: looked up in this host's profile, the one
+        every plugin it runs belongs to (a plugin thread's call has no caller scope of its own)."""
+        from hermes_cli.plugin_events import emit_plugin_session_event
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        if not self._hosted_sender_ok(params, "session event"):
             return False
         token = set_hermes_home_override(self._home)
         try:
@@ -606,6 +612,20 @@ class PluginHost:
                                              str(params.get("event")), params.get("payload"))
         finally:
             reset_hermes_home_override(token)
+
+    def _serve_broadcast_event(self, params: dict[str, Any]) -> bool:
+        """A hosted plugin's ``broadcast_plugin_event``: fanned out here, where the clients are."""
+        from hermes_cli.plugin_events import broadcast_plugin_event
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        if not self._hosted_sender_ok(params, "broadcast event"):
+            return False
+        token = set_hermes_home_override(self._home)
+        try:
+            broadcast_plugin_event(str(params.get("plugin_id")), str(params.get("event")),
+                                   params.get("payload"))
+        finally:
+            reset_hermes_home_override(token)
+        return True
 
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES

@@ -22,7 +22,8 @@ Delivery is per process: the frame goes to the clients of the gateway the
 caller runs in. Under ``hermes serve`` (the Desktop backend, where plugin
 routers, slash commands and the agent turn's tools/hooks run) that is every
 connected window; a call from the ``dashboard.turn_isolation`` compute-host
-child rides the host pipe to ``hermes serve`` and fans out there. A process
+child rides the host pipe to ``hermes serve`` and fans out there, as does a call from a
+``plugins.isolation: host`` plugin host over its host channel. A process
 with no Desktop client at all (``hermes gateway run``, ``hermes chat``, cron)
 has nobody to deliver to: the call is a logged no-op.
 """
@@ -50,6 +51,8 @@ _EVENT_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
 # Set only inside a ``plugins.isolation: host`` process (``hermes_cli/plugin_host_child.py``): sessions
 # live in the gateway process, so a session event crosses the host channel to it.
 _session_event_forwarder: Optional[Callable[[str, str, str, dict], bool]] = None
+# Same host process: a session-less broadcast likewise crosses to the gateway, which holds the clients.
+_broadcast_event_forwarder: Optional[Callable[[str, str, dict], bool]] = None
 
 
 def plugin_event_name(plugin_id: str, event: str, *, kind: str = "event") -> str:
@@ -78,6 +81,17 @@ def broadcast_plugin_event(plugin_id: str, event: str, payload: Optional[dict[st
     if payload is not None and not isinstance(payload, dict):
         raise TypeError(f"plugin event payload must be a dict or None, got {type(payload).__name__}")
     name = plugin_event_name(plugin_id, event)
+    # Encoded here, at the caller, as in ``emit_plugin_session_event``: NaN/Infinity are not JSON.
+    body = json.loads(json.dumps(payload or {}, allow_nan=False))
+    if _broadcast_event_forwarder is not None:
+        try:
+            accepted = _broadcast_event_forwarder(plugin_id, event, body)
+        except Exception:
+            logger.warning("plugin event %s dropped: plugin host channel failed", name, exc_info=True)
+            return
+        if not accepted:
+            logger.warning("plugin event %s dropped: not sent as the loaded plugin running it", name)
+        return
 
     # Late import: plugin backends load before the gateway server is up in some
     # hosts (CLI tooling imports plugin_api modules for route inspection), and
@@ -90,7 +104,7 @@ def broadcast_plugin_event(plugin_id: str, event: str, payload: Optional[dict[st
         logger.warning("plugin event %s dropped: no tui_gateway in this process", name, exc_info=True)
         return
 
-    _broadcast_global_event(name, dict(payload or {}))
+    _broadcast_global_event(name, body)
 
 
 def emit_plugin_session_event(plugin_id: str, session_id: str, event: str,

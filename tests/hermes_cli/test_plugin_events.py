@@ -91,6 +91,41 @@ def test_broadcast_from_a_turn_isolation_child_reaches_the_parent_gateways_clien
     assert peer.frames[0]["params"]["payload"] == {"count": 3}
 
 
+def test_broadcast_in_a_plugin_host_forwards_to_the_gateway_instead_of_emitting_locally(monkeypatch, caplog):
+    """Under ``plugins.isolation: host`` the plugin host has no clients: the broadcast must cross
+    the host channel to the gateway process, not die in this process's empty transport set."""
+    import logging
+
+    from tui_gateway import server
+
+    sent = []
+    monkeypatch.setattr(plugin_events, "_broadcast_event_forwarder",
+                        lambda plugin_id, event, payload: sent.append((plugin_id, event, payload)) or True)
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *_a, **_k: pytest.fail("must forward"))
+    plugin_events.broadcast_plugin_event("my-plugin", "config.changed", {"count": 3})
+    assert sent == [("my-plugin", "config.changed", {"count": 3})]
+
+    # Refused (not the loaded plugin running it) or a dead channel: a logged no-op, never a raise
+    # into the route handler.
+    monkeypatch.setattr(plugin_events, "_broadcast_event_forwarder", lambda *_a: False)
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugin_events"):
+        plugin_events.broadcast_plugin_event("my-plugin", "config.changed")
+    assert "plugin.my-plugin.config.changed" in caplog.text
+    caplog.clear()
+    def _dead_channel(*_a):
+        raise ConnectionError("host channel closed")
+    monkeypatch.setattr(plugin_events, "_broadcast_event_forwarder", _dead_channel)
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugin_events"):
+        plugin_events.broadcast_plugin_event("my-plugin", "config.changed")
+    assert "plugin.my-plugin.config.changed" in caplog.text
+
+    # A payload JSON cannot carry is refused at the caller, before forwarding.
+    monkeypatch.setattr(plugin_events, "_broadcast_event_forwarder",
+                        lambda *_a: pytest.fail("must not forward"))
+    with pytest.raises(ValueError):
+        plugin_events.broadcast_plugin_event("my-plugin", "config.changed", {"x": float("nan")})
+
+
 def test_broadcast_without_a_gateway_module_is_a_logged_no_op(monkeypatch, caplog):
     """A plugin-only process (``hermes plugins validate`` importing the backend) has no
     ``tui_gateway.server``; the documented "safe from any handler" promise must hold there too."""

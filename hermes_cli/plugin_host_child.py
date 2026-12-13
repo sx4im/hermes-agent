@@ -257,6 +257,13 @@ class HostRuntime:
         return self.channel.call("session_event", {"plugin": plugin, "load": load, "plugin_id": plugin_id,
                                                    "session_id": session_id, "event": event, "payload": payload})
 
+    def broadcast_event(self, plugin_id: str, event: str, payload: dict) -> Any:
+        """``broadcast_plugin_event`` in the gateway process, which holds the clients, sent as the
+        plugin whose code is running (``plugin``); ``payload`` is already plain JSON."""
+        plugin, load = _EXECUTING_PLUGIN.get()
+        return self.channel.call("broadcast_event", {"plugin": plugin, "load": load, "plugin_id": plugin_id,
+                                                     "event": event, "payload": payload})
+
     def spawn(self, coro: Any, *, name: Optional[str] = None) -> Any:
         if not inspect.iscoroutine(coro):
             raise TypeError("spawn_task() requires a coroutine object")
@@ -754,6 +761,7 @@ def main() -> int:
     runtime = HostRuntime(reader, writer)
     from hermes_cli import plugin_events
     plugin_events._session_event_forwarder = runtime.session_event
+    plugin_events._broadcast_event_forwarder = runtime.broadcast_event
     runtime.channel.start()
     runtime.stopped.wait()
     runtime.channel.close("host shutdown")

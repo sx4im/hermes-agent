@@ -108,7 +108,7 @@ def test_plugin_rpc_and_session_events_in_either_isolation_mode(tmp_path, monkey
 
 SENDER = '''
 import asyncio, sys, threading, types
-from hermes_cli.plugin_events import emit_plugin_session_event
+from hermes_cli.plugin_events import broadcast_plugin_event, emit_plugin_session_event
 
 CTX, UNLOADED = [], threading.Event()  # this load's: set when it unloads
 # Gates the test opens, shared by every load of this plugin in the host (each load re-imports this module).
@@ -126,6 +126,10 @@ async def _own_async(params, *, session_id, **kw):
 def _foreign(params, *, session_id, **kw):
     return emit_plugin_session_event("not-loaded", session_id, "pane.changed", {})
 
+def _broadcast(params, *, session_id, **kw):
+    broadcast_plugin_event(CTX[0].plugin_id, "pane.broadcast", {"via": "broadcast"})
+    return True
+
 def _later(params, *, session_id, **kw):
     ctx, gate = CTX[0], UNLOADED if params["gate"] == "unload" else _gate(params["gate"])
     async def emit_when_open():
@@ -141,7 +145,8 @@ def _open(params, *, session_id, **kw):
 def register(ctx):
     CTX.append(ctx)
     ctx.on_unload(UNLOADED.set)
-    for name, fn in (("own", _own), ("own_async", _own_async), ("foreign", _foreign), ("later", _later),
+    for name, fn in (("own", _own), ("own_async", _own_async), ("foreign", _foreign), ("broadcast", _broadcast),
+                     ("later", _later),
                      ("open", _open)):
         ctx.register_rpc(f"pane.{name}", fn)
 '''
@@ -184,6 +189,19 @@ def test_hosted_session_event_is_sent_only_as_the_live_plugin_running_it(tmp_pat
         live.event_stream.observers.add(frames[profile].append)
         registry.add(profile, SimpleNamespace(profile_id=str(profile), sessions={"sess": live}, agent=lambda ref: None))
     monkeypatch.setattr(run_api, "_ACTIVE_RUNNER", SimpleNamespace(session_authorities=registry))
+    from tui_gateway import server
+
+    class _Peer:
+        def __init__(self):
+            self.frames = []
+        def write(self, obj):
+            self.frames.append(obj)
+            return True
+        def close(self):
+            pass
+
+    peer = _Peer()
+    server.register_live_transport(peer)
 
     manager = PluginManager(str(home))
     manager.discover_and_load()
@@ -205,6 +223,10 @@ def test_hosted_session_event_is_sent_only_as_the_live_plugin_running_it(tmp_pat
     try:
         assert manager._plugins["hostrpc"].error is None
         assert (call("pane.own"), call("pane.own_async")) == (True, True)
+        # A session-less broadcast from the host reaches this process's clients (it has none itself).
+        assert call("pane.broadcast") is True
+        assert [(f["params"]["type"], f["params"]["payload"]) for f in peer.frames] == [
+            ("plugin.hostrpc.pane.broadcast", {"via": "broadcast"})]
         assert sent() == ["plugin.hostrpc.pane.own", "plugin.hostrpc.pane.own_async"]
         caplog.set_level("WARNING", logger="hermes_cli.plugins")
         assert call("pane.foreign") is False
@@ -223,6 +245,7 @@ def test_hosted_session_event_is_sent_only_as_the_live_plugin_running_it(tmp_pat
         assert sent() == ["plugin.hostrpc.pane.own", "plugin.hostrpc.pane.own_async", "plugin.hostrpc.pane.own"]
         assert all(frames[p] == [] for p in frames if p != home)
     finally:
+        server.unregister_live_transport(peer)
         manager.unload()
         host = getattr(manager, "_plugin_host_instance", None)
         if host is not None:
