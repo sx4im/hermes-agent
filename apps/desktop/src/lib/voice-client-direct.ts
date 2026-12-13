@@ -239,7 +239,19 @@ export function transcriptFromOpenAiMultipartBody(body: string): string {
   return trimmed
 }
 
-/** Inner layers of a double-encoded envelope: only a whole-string `{ text: <string> }` unwraps. */
+const TRANSCRIPT_ENVELOPE_FIELDS = new Set([
+  'text',
+  'usage',
+  'logprobs',
+  'language',
+  'duration',
+  'segments',
+  'words',
+  'task',
+  'model'
+])
+
+/** Inner layers of a double-encoded envelope: only known response fields unwrap. */
 function unwrapNestedTranscript(text: string): string {
   let transcript = text
 
@@ -252,9 +264,10 @@ function unwrapNestedTranscript(text: string): string {
       break
     }
 
-    const inner = parsed && typeof parsed === 'object' ? (parsed as { text?: unknown }).text : undefined
+    const record = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+    const inner = record?.text
 
-    if (typeof inner !== 'string') {
+    if (typeof inner !== 'string' || !Object.keys(record).every(key => TRANSCRIPT_ENVELOPE_FIELDS.has(key))) {
       break
     }
 

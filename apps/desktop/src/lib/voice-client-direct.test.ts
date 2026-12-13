@@ -629,4 +629,9 @@ describe('transcriptFromOpenAiMultipartBody', () => {
     expect(transcriptFromOpenAiMultipartBody(body)).toBe('So I just tried Neufonic, and I\'m genuinely impressed.')
     expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: JSON.stringify({ text: ' ' }) }))).toBe('')
   })
+
+  it('keeps dictated JSON with a text field literal', () => {
+    const literal = '{"text":"draft","status":"approved"}'
+    expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: literal }))).toBe(literal)
+  })
 })

@@ -532,15 +532,21 @@ def _resolve_openai_audio_client_config() -> tuple[str, str]:
         "stt", selected, "neither stt.openai.api_key in config nor VOICE_TOOLS_OPENAI_KEY/OPENAI_API_KEY is set"))
 
 
+_TRANSCRIPT_ENVELOPE_FIELDS = frozenset({
+    "text", "usage", "logprobs", "language", "duration", "segments", "words", "task", "model",
+})
+
+
 def _unwrap_json_transcript_layers(text: str) -> str:
     """Unwrap nested ``{ "text": "<json string>" }`` envelopes in a transcript.
 
     Some OpenAI-compatible gateways (observed on Bifrost) double-encode: the
     outer response's ``text`` field holds a *stringified* inner
     ``{ text, usage, ... }`` object, so a single unwrap leaves raw JSON in the
-    user's message. Unwrap while the whole string is a JSON object with a
-    string ``text``; bounded so genuine dictation of JSON code (or a
-    non-``text`` JSON payload) passes through unchanged."""
+    user's message. Unwrap while the whole string is a JSON object whose
+    keys are only known transcription-response fields and whose ``text`` is
+    a string; bounded, and genuine dictation of JSON with any other key
+    passes through unchanged."""
     for _ in range(8):
         candidate = text.strip()
         if not candidate.startswith("{"):
@@ -549,7 +555,8 @@ def _unwrap_json_transcript_layers(text: str) -> str:
             parsed = json.loads(candidate)
         except (ValueError, TypeError):
             break
-        if not isinstance(parsed, dict) or not isinstance(parsed.get("text"), str):
+        if (not isinstance(parsed, dict) or not isinstance(parsed.get("text"), str)
+                or not set(parsed) <= _TRANSCRIPT_ENVELOPE_FIELDS):
             break
         text = parsed["text"]
         if not text.strip():

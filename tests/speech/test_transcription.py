@@ -332,3 +332,9 @@ class TestExtractTranscriptText:
     def test_dictated_json_without_a_text_field_stays_literal(self):
         from speech.transcription.cloud import _extract_transcript_text
         assert _extract_transcript_text('{"a":1}') == '{"a":1}'
+
+
+    def test_dictated_json_with_a_text_field_stays_literal(self):
+        from speech.transcription.cloud import _extract_transcript_text
+        literal = '{"text":"draft","status":"approved"}'
+        assert _extract_transcript_text({"text": literal}) == literal
