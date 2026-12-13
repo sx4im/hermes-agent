@@ -4,8 +4,8 @@ import { atom } from 'nanostores'
 import type { OwnerScope, ProfileScope } from '@/api/client'
 import {
   fetchVoiceLiveStatus,
+  AUTO_LIVE_ENGINE_MODES,
   isLiveEngineMode,
-  LIVE_ENGINE_MODES,
   LIVE_ENGINE_SIGN_IN,
   type LiveAuthMode,
   type LiveEngineMode,
@@ -107,7 +107,7 @@ export function autoFallbackMode(
   status: null | VoiceLiveStatus,
   refused: readonly LiveEngineMode[]
 ): Exclude<VoiceChatMode, 'auto'> {
-  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
+  return AUTO_LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
 }
 
 /** What the user picked (`auto` stays `auto`): the checked row in the engine menu. */

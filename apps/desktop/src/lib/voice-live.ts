@@ -26,6 +26,10 @@ import { openTalkOverTap, TalkOverHold, type TalkOverTap } from '@/lib/voice-tal
 /** The live (speech-to-speech) engines — `speech/voice/live_engines.py::LIVE_ENGINES`. */
 export const LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'] as const
 
+/** Engines Auto may pick, in order — `speech/voice/live_engines.py::AUTO_ORDER`. ElevenLabs is
+ *  opt-in only: its key is commonly held for TTS/STT, and Auto must not bill Realtime minutes. */
+export const AUTO_LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live'] as const
+
 export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
 
 /** The subscription sign-in that also runs an engine (GPT-Live on ChatGPT, Grok Voice on a

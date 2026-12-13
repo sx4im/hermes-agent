@@ -107,6 +107,15 @@ describe('useVoiceLiveConversation — Auto falls back when an engine refuses', 
     expect(autoFallbackMode(STATUS, ['grok-live', 'gemini-live'])).toBe('chained')
   })
 
+  it('keeps ElevenLabs opt-in when Auto exhausts its choices', () => {
+    const status = {
+      ...STATUS,
+      engines: { ...STATUS.engines, 'elevenlabs-live': ready }
+    }
+
+    expect(autoFallbackMode(status, ['grok-live', 'gemini-live'])).toBe('chained')
+  })
+
   it('still fails loudly for an engine the user chose', async () => {
     engines.refused.add('grok-live')
     const live = mountLive('grok-live', () => false)
