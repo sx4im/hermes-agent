@@ -599,6 +599,19 @@ def _discover_flag(entry: dict):
     return discover
 
 
+def _configured_model_pin(configured) -> list | None:
+    """Configured models when ``providers.<slug>.discover_models`` is false, else None.
+
+    A pinned built-in/overlay/canonical row lists exactly its configured
+    ``models:`` (possibly none) instead of merging the discovered catalog
+    (#169455: Telegram showed 152 models.dev models for a pinned provider
+    with no configured models)."""
+    if not isinstance(configured, dict) or _discover_flag(configured):
+        return None
+    from hermes_cli.model_switch import _declared_model_ids
+    return _declared_model_ids(configured.get("models"))
+
+
 def _display_prefix(name: str) -> str:
     """Text before the per-model separator Hermes's own writer uses ("—" / " - ")."""
     return next((name.split(sep)[0].strip() for sep in ("—", " - ") if sep in name), name)
@@ -848,8 +861,10 @@ def _lap_lmstudio_row(b: _PickerBuild, user_providers: dict) -> None:
     if not (is_current or isinstance(configured, dict)):
         return
     from hermes_cli.model_switch import _declared_model_ids
+    pinned = _configured_model_pin(configured)
     configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
-    model_ids = list(dict.fromkeys([*configured_models, *b.curated.get("lmstudio", [])]))
+    model_ids = pinned if pinned is not None else list(
+        dict.fromkeys([*configured_models, *b.curated.get("lmstudio", [])]))
     b.add_builtin_row("lmstudio", get_label("lmstudio"), is_current, model_ids, "hermes")
 
 
@@ -862,12 +877,17 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         # LAUNCH profile's env-keyed providers and hid its own .env-keyed ones.
         if not (_any_env(env_vars, _scoped_key_env) or _raw_pool_usable(hermes_id, for_picker=b.for_picker)):
             continue
-        model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs)
         # A providers.<built-in>.models block extends the discovered catalog; section 3 cannot
-        # emit it later because this row owns the slug.
+        # emit it later because this row owns the slug. discover_models: false pins the row to
+        # exactly the configured models, so the catalog is not even fetched.
         configured = user_providers.get(hermes_id) if isinstance(user_providers, dict) else None
-        configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
-        model_ids = list(dict.fromkeys([*configured_models, *model_ids]))
+        pinned = _configured_model_pin(configured)
+        if pinned is not None:
+            model_ids = pinned
+        else:
+            model_ids = _live_or_curated_ids(hermes_id, b.curated, non_blocking=b.non_blocking_catalogs)
+            configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
+            model_ids = list(dict.fromkeys([*configured_models, *model_ids]))
         pinfo = get_provider_info(mdev_id)
         display_name = pconfig.name if pconfig and pconfig.name else (pinfo.name if pinfo else mdev_id)
         b.add_builtin_row(
@@ -933,7 +953,14 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
             continue
         if not _overlay_has_creds(b, pid, hermes_slug, overlay):
             continue
-        if hermes_slug == "openai-codex":
+        # A providers.<overlay>.models block extends the row exactly as it does for built-in rows
+        # (section 1); section 3 never emits it because this row owns the slug (#27989).
+        # discover_models: false pins the row to exactly the configured models.
+        configured = user_providers.get(hermes_slug) or user_providers.get(pid) if isinstance(user_providers, dict) else None
+        pinned = _configured_model_pin(configured)
+        if pinned is not None:
+            model_ids = pinned
+        elif hermes_slug == "openai-codex":
             # Live OAuth-backed discovery so Pro-only Codex slugs not in the static catalog
             # appear; falls back to curated when unreachable (or not yet cached on the read path).
             model_ids = _live_or_curated_ids(hermes_slug, b.curated, merge_models_dev=False,
@@ -950,19 +977,17 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         else:
             model_ids = _live_or_curated_ids(hermes_slug, b.curated, hermes_slug, pid,
                                              non_blocking=b.non_blocking_catalogs)
-        # A providers.<overlay>.models block extends the row exactly as it does for built-in rows
-        # (section 1); section 3 never emits it because this row owns the slug (#27989).
-        configured = user_providers.get(hermes_slug) or user_providers.get(pid) if isinstance(user_providers, dict) else None
-        if isinstance(configured, dict):
+        if pinned is None and isinstance(configured, dict):
             model_ids = list(dict.fromkeys([*_declared_model_ids(configured.get("models")), *model_ids]))
         b.add_builtin_row(
             hermes_slug, get_label(hermes_slug), b.current_provider in (hermes_slug, pid), model_ids, "hermes")
         b.seen_slugs.add(pid.lower())
 
 
-def _lap_canonical_rows(b: _PickerBuild) -> None:
+def _lap_canonical_rows(b: _PickerBuild, user_providers: dict | None = None) -> None:
     """Section 2b: CANONICAL_PROVIDERS missed by sections 1/2."""
     from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.model_switch import _declared_model_ids
     from hermes_cli.models import CANONICAL_PROVIDERS
     for cp in CANONICAL_PROVIDERS:
         if _skip(b.seen_slugs, b.excluded, cp.slug):
@@ -992,11 +1017,19 @@ def _lap_canonical_rows(b: _PickerBuild) -> None:
                 logger.debug("External-process check failed for %s: %s", cp.slug, exc)
         if not has_creds:
             continue
-        if _is_aws_sdk(cp_config):
+        # Same providers.<slug> contract as sections 1/2: configured models extend the
+        # catalog, discover_models: false pins the row to exactly those models.
+        configured = user_providers.get(cp.slug) if isinstance(user_providers, dict) else None
+        pinned = _configured_model_pin(configured)
+        if pinned is not None:
+            model_ids = pinned
+        elif _is_aws_sdk(cp_config):
             model_ids = _aws_live_or_curated_ids(cp.slug, b.curated, non_blocking=b.non_blocking_catalogs)
         else:
             model_ids = _live_or_curated_ids(cp.slug, b.curated, merge_models_dev=False,
                                              non_blocking=b.non_blocking_catalogs)
+        if pinned is None and isinstance(configured, dict):
+            model_ids = list(dict.fromkeys([*_declared_model_ids(configured.get("models")), *model_ids]))
         b.add_builtin_row(
             cp.slug, cp.label, cp.slug == b.current_provider, model_ids, "canonical",
             uncapped_ok=cp.slug == "openrouter")
@@ -1319,7 +1352,7 @@ def list_authenticated_providers(
     _lap_lmstudio_row(b, user_providers if isinstance(user_providers, dict) else {})
     _lap_builtin_rows(b, data, user_providers)
     _lap_overlay_rows(b, data, user_providers)
-    _lap_canonical_rows(b)
+    _lap_canonical_rows(b, user_providers)
     if user_providers and isinstance(user_providers, dict):
         _lap_user_provider_rows(b, user_providers)
     _lap_bare_custom_row(b, custom_providers)
@@ -1354,6 +1387,12 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) -> 
         for row in results:
             if not row.get("is_current") or row.get("native_catalog_empty"):
                 continue
+            # A discover_models: false row lists exactly its configured models;
+            # injecting the current model would break that pin (#169455).
+            if isinstance(user_providers, dict) and any(
+                    isinstance(cfg := user_providers.get(key), dict) and not _discover_flag(cfg)
+                    for key in (row.get("slug"), row.get("provider_id")) if key):
+                break
             models = row.get("models") or []
             if current_model not in models:
                 from hermes_cli.model_retirement import model_retirement
