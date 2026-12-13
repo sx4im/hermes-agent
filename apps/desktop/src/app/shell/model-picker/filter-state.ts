@@ -20,6 +20,40 @@ export const DEFAULT_MODEL_PICKER_FILTER_STATE: ModelPickerFilterState = {
   sort: 'alphabetical'
 }
 
+const FILTER_STORAGE_KEY = 'hermes.desktop.modelPicker.filters.v1'
+const MODEL_PICKER_SORTS: readonly ModelPickerSort[] = ['alphabetical', 'coding', 'everyday', 'recent']
+
+/** The picker choices the user last made, restored on the next open and
+ *  across restarts like every other desktop preference. Each field is
+ *  validated on its own so one stale value cannot discard the rest. */
+export function readModelPickerFilterState(): ModelPickerFilterState {
+  const parsed = readJson<unknown>(FILTER_STORAGE_KEY)
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return DEFAULT_MODEL_PICKER_FILTER_STATE
+  }
+
+  const stored = parsed as Partial<ModelPickerFilterState>
+
+  return {
+    favoritesOnly: typeof stored.favoritesOnly === 'boolean' ? stored.favoritesOnly : false,
+    providerId: typeof stored.providerId === 'string' && stored.providerId ? stored.providerId : null,
+    sort:
+      typeof stored.sort === 'string' && MODEL_PICKER_SORTS.includes(stored.sort as ModelPickerSort)
+        ? (stored.sort as ModelPickerSort)
+        : 'alphabetical'
+  }
+}
+
+export function persistModelPickerFilterState(state: ModelPickerFilterState): void {
+  writeJson(FILTER_STORAGE_KEY, state)
+}
+
+/** Test/teardown seam; never called by UI code. */
+export function resetModelPickerFilterState(): void {
+  writeJson(FILTER_STORAGE_KEY, null)
+}
+
 /** The trigger's applied state covers the TASK filter only; the provider
  *  selector paints its own applied state beside it. */
 export function isTaskFilterApplied(state: ModelPickerFilterState): boolean {
@@ -147,7 +181,9 @@ function sortModels(
       const left = recentIndex.get(modelPickerKey(provider.slug, a)) ?? Number.POSITIVE_INFINITY
       const right = recentIndex.get(modelPickerKey(provider.slug, b)) ?? Number.POSITIVE_INFINITY
 
-      return left === right ? compareIds(a, b) : left - right
+      // Ties keep catalog order: models with no recorded use must not be
+      // silently re-alphabetized out of the curated listing.
+      return left === right ? 0 : left - right
     })
   }
 

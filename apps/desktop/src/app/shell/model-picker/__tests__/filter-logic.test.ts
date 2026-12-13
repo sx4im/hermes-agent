@@ -12,8 +12,11 @@ import {
   isProviderFilterApplied,
   isTaskFilterApplied,
   modelPickerKey,
+  persistModelPickerFilterState,
   providerDisplayName,
+  readModelPickerFilterState,
   recordRecentModel,
+  resetModelPickerFilterState,
   resetRecentModels
 } from '../filter-state'
 
@@ -26,6 +29,7 @@ const copy = modelPickerCopy('en')
 
 beforeEach(() => {
   resetRecentModels()
+  resetModelPickerFilterState()
 })
 
 describe('model picker filter state', () => {
@@ -61,7 +65,40 @@ describe('model picker filter state', () => {
     expect(result[1].models).toEqual([])
   })
 
-  it('orders recent picks first with an alphabetical tiebreak', () => {
+  it('persists the filter choice and restores it on the next read', () => {
+    expect(readModelPickerFilterState()).toEqual(DEFAULT_MODEL_PICKER_FILTER_STATE)
+
+    const chosen = { favoritesOnly: true, providerId: 'google', sort: 'recent' as const }
+    persistModelPickerFilterState(chosen)
+
+    expect(readModelPickerFilterState()).toEqual(chosen)
+  })
+
+  it('falls back per field when a stored filter value is stale', () => {
+    window.localStorage.setItem(
+      'hermes.desktop.modelPicker.filters.v1',
+      JSON.stringify({ favoritesOnly: true, providerId: 42, sort: 'bogus' })
+    )
+
+    expect(readModelPickerFilterState()).toEqual({
+      favoritesOnly: true,
+      providerId: null,
+      sort: 'alphabetical'
+    })
+  })
+
+  it('keeps catalog order for models with no recorded recent use', () => {
+    const result = applyModelPickerFilters({
+      favoriteKeys: [],
+      providers,
+      recentUses: [],
+      state: { ...DEFAULT_MODEL_PICKER_FILTER_STATE, sort: 'recent' }
+    })
+
+    expect(result[0].models).toEqual(['zeta', 'alpha', 'alpha-fast', 'beta'])
+  })
+
+  it('orders recent picks first with a catalog-order tiebreak', () => {
     recordRecentModel('google', 'zeta', 1000)
     recordRecentModel('google', 'beta', 2000)
 

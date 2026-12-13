@@ -1,7 +1,7 @@
-import { renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { DEFAULT_MODEL_PICKER_FILTER_STATE } from '../filter-state'
+import { DEFAULT_MODEL_PICKER_FILTER_STATE, resetModelPickerFilterState } from '../filter-state'
 import {
   resetWebTelemetry,
   setWebTelemetryConsent,
@@ -16,6 +16,7 @@ vi.mock('@/lib/platform', () => ({ isBrowserHostedDesktop: () => true }))
 let events: WebTelemetryEvent[]
 
 beforeEach(() => {
+  resetModelPickerFilterState()
   resetWebTelemetry()
   events = []
   setWebTelemetrySink(event => events.push(event))
@@ -50,6 +51,28 @@ describe('portal picker telemetry wiring', () => {
     expect(closed?.name).toBe('model_picker_closed')
     expect(closed?.name === 'model_picker_closed' ? closed.had_search : null).toBe(true)
 
+    second.unmount()
+  })
+
+  it('restores the persisted filter choice on remount', () => {
+    const first = renderHook(() => useModelPickerFilterState(true, '', 2, true))
+
+    act(() => {
+      first.result.current.changeFilterState({
+        favoritesOnly: true,
+        providerId: 'google',
+        sort: 'recent'
+      })
+    })
+    first.unmount()
+
+    const second = renderHook(() => useModelPickerFilterState(true, '', 2, true))
+
+    expect(second.result.current.filterState).toEqual({
+      favoritesOnly: true,
+      providerId: 'google',
+      sort: 'recent'
+    })
     second.unmount()
   })
 
