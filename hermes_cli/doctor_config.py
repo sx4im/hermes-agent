@@ -425,7 +425,11 @@ def _validate_model_config(config_path, issues: list) -> None:
             provider_def = resolve_full(provider, cfg.get("providers"), custom_providers)
             catalog_provider = provider_def.id if provider_def is not None else None
             accept.update({catalog_provider} - {None})
-    if provider and provider != "auto" and (catalog_provider is None or (known_providers and not (accept & valid_provider_ids))):
+    # A documented local-server alias (ollama/vllm) has no catalog entry of
+    # its own -- resolve_full returns None for the bare-custom placeholder --
+    # but resolve_auth folds it to the known ``custom`` id, so accept it.
+    if provider and provider != "auto" and not (accept & valid_provider_ids) and (
+            catalog_provider is None or known_providers):
         known_list = ", ".join(sorted(known_providers)) if known_providers else "(unavailable)"
         _fail_and_issue(f"model.provider '{provider_raw}' is not a recognised provider", f"(known: {known_list})",
                         f"model.provider '{provider_raw}' is unknown. Valid providers: {known_list}. "

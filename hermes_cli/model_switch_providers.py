@@ -14,7 +14,7 @@ import threading as _threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
-from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
+from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label, normalize_provider
 from utils import base_url_host_matches, same_base_url_origin
 
 # Log-record parity with the origin module.
@@ -730,7 +730,11 @@ class _PickerBuild:
 
     @property
     def current_provider_norm(self) -> str:
-        return self.current_provider.lower()
+        # Local-server aliases (ollama/vllm/llamacpp/local) run as the bare
+        # ``custom`` endpoint; fold them so section 3b surfaces that row.
+        # Other aliases keep their raw slug: row builders match those by alias.
+        raw = self.current_provider.strip().lower()
+        return "custom" if raw and normalize_provider(raw) == "custom" else raw
 
     @property
     def current_base_url_norm(self) -> str:
@@ -1077,7 +1081,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
         if not isinstance(cfg_model, dict):
             return
         base_url = str(cfg_model.get("base_url") or "").strip()
-        if str(cfg_model.get("provider") or "").strip().lower() != "custom" or not base_url:
+        cfg_provider = str(cfg_model.get("provider") or "").strip().lower()
+        if not cfg_provider or normalize_provider(cfg_provider) != "custom" or not base_url:
             return
         default_model = str(cfg_model.get("default", cfg_model.get("name", "")) or "").strip()
     if any(

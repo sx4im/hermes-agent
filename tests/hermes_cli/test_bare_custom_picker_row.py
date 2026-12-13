@@ -88,3 +88,65 @@ def test_bare_custom_row_config_fallback_tolerates_legacy_scalar_model(monkeypat
     )
 
     assert not any(p["slug"] == "custom" for p in providers)
+
+
+def test_bare_custom_row_for_local_server_alias_current_provider(monkeypatch):
+    """Regression for #169172: ``model.provider: ollama`` (documented alias
+    for ``custom``) must surface the active endpoint row, marked current."""
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {
+            "model": {"default": "qwen4", "provider": "ollama",
+                      "base_url": "http://127.0.0.1:11434/v1"}
+        },
+    )
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: [])
+    monkeypatch.setattr("hermes_cli.models.cached_fetch_api_models", lambda *_a, **_kw: None)
+
+    providers = list_authenticated_providers(
+        current_provider="ollama",
+        current_base_url="http://127.0.0.1:11434/v1",
+        current_model="qwen4",
+        user_providers={},
+        custom_providers=[],
+        probe_custom_providers=False,
+    )
+
+    bare_custom = next((p for p in providers if p["slug"] == "custom"), None)
+    assert bare_custom is not None, "active ollama endpoint row missing from picker"
+    assert bare_custom["is_current"] is True
+    assert bare_custom["models"] == ["qwen4"]
+    assert bare_custom["api_url"] == "http://127.0.0.1:11434/v1"
+
+
+def test_bare_custom_row_alias_survives_switching_away(monkeypatch):
+    """#169172, disk branch: the saved ``provider: vllm`` endpoint row must
+    still appear (not current) while another provider is active."""
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
+    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {
+            "model": {"default": "llama3", "provider": "vllm",
+                      "base_url": "http://127.0.0.1:8000/v1"}
+        },
+    )
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: [])
+    monkeypatch.setattr("hermes_cli.models.cached_fetch_api_models", lambda *_a, **_kw: None)
+
+    providers = list_authenticated_providers(
+        current_provider="xai",
+        current_base_url="",
+        current_model="grok-4",
+        user_providers={},
+        custom_providers=[],
+        probe_custom_providers=False,
+    )
+
+    bare_custom = next((p for p in providers if p["slug"] == "custom"), None)
+    assert bare_custom is not None, "saved vllm endpoint row vanished after switching provider"
+    assert bare_custom["is_current"] is False
+    assert bare_custom["models"] == ["llama3"]
+    assert bare_custom["api_url"] == "http://127.0.0.1:8000/v1"
