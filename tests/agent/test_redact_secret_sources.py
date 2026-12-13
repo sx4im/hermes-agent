@@ -184,3 +184,20 @@ def test_failed_repull_keeps_the_still_live_value_masked(tmp_path, monkeypatch):
     with _profile(home):
         assert OPAQUE not in redact_sensitive_text(f"printenv: {OPAQUE} {second}")
         assert second not in redact_sensitive_text(f"printenv: {OPAQUE} {second}")
+
+
+def test_short_digit_run_and_repeated_char_are_not_a_global_scrub(tmp_path):
+    home = _home(tmp_path, "a")
+    # Even at the known-credential floor, a digit run under the default floor and a
+    # single repeated character stay readable: both are ordinary figures/filler.
+    for value in ("1234", "1234567", "11111111", "aaaaaaaa"):
+        redact_secret_sources.publish_secret_source_values(
+            home, {"SUDO_PASSWORD": value}, min_chars=redact_secret_sources.MIN_KNOWN_SECRET_CHARS)
+        with _profile(home):
+            assert redact_secret_sources.redact_secret_source_values(f"Rs.1{value}.00") == f"Rs.1{value}.00"
+    # An 8-digit run and an ordinary short password still register.
+    for value in ("12345678", "hunter2"):
+        redact_secret_sources.publish_secret_source_values(
+            home, {"SUDO_PASSWORD": value}, min_chars=redact_secret_sources.MIN_KNOWN_SECRET_CHARS)
+        with _profile(home):
+            assert value not in redact_secret_sources.redact_secret_source_values(f"echo {value}")

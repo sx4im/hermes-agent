@@ -78,6 +78,12 @@ def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS)
     stripped = value.strip()
     if len(stripped) < min_chars:
         return False
+    # A short digit run is a PIN, not a credential worth an unanchored scrub: it collides with
+    # amounts, timestamps and reference numbers in later output. The lowered floor exists for
+    # word-shaped sudo passwords; digit runs keep the default floor. A single repeated
+    # character is filler in ordinary text at any length.
+    if len(set(stripped)) == 1 or (stripped.isdigit() and len(stripped) < _MIN_VALUE_CHARS):
+        return False
     if "\n" in stripped or redact_credential_shapes(stripped, force=True) != stripped:
         return True
     if _has_password_keyword(name) or _is_glued_credential_env(name):  # PGPASSWORD, MYSQL_PWD, SSHPASS
