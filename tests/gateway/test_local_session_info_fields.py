@@ -73,6 +73,41 @@ async def test_an_unresolved_route_provider_is_left_out_not_sent_empty(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_create_publishes_session_info_so_relay_clients_can_enable_input(tmp_path, monkeypatch):
+    """Regression for #169364: canonical create returned a lazy snapshot but pushed no
+    session.info until a turn ran, so relay/mobile clients barriered on that event hung
+    in "preparing session" for their whole ready timeout. Create now publishes the frame
+    after attaching, cleared for input; the agent still builds on the first turn."""
+    from tests.gateway.test_session_create_tier_cwd import _owner
+
+    monkeypatch.chdir(tmp_path)
+    store, _runner, authority, owner = _owner(
+        tmp_path / 'owner', monkeypatch, {'model': {'default': 'base-model', 'provider': 'openrouter'}},
+    )
+    try:
+        created = await owner.dispatch({'id': 'c1', 'method': 'session.create', 'params': {
+            'request_id': 'c1', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        sid = created['result']['session_id']
+        # The snapshot stays truthful about the unbuilt agent...
+        assert created['result']['info']['lazy'] is True
+        stream = authority.sessions[sid].event_stream
+        events = [
+            e['payload'] for e in stream.since(stream.watermark()[0], 0)['events']
+            if e.get('type') == 'session.info'
+        ]
+        # ...while the pushed frame releases clients waiting to enable input.
+        assert events
+        assert events[-1]['lazy'] is False
+        assert events[-1]['model'] == 'base-model'
+        assert events[-1]['provider'] == 'openrouter'
+        assert 'execution_generation' in events[-1] and 'revision' in events[-1]
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_session_info_reports_the_frozen_terminal_backend(tmp_path, monkeypatch):
     """Regression for #150273: clients gate Files/Git on ``terminal_backend == 'local'``, so the gateway
     reports it from the session's frozen terminal policy, never the gateway process's own backend."""

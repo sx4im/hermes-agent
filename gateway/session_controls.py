@@ -640,7 +640,23 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(title_new_session, self.authority, ref, title))
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
-        return await self.resume(ref, {})
+        result = await self.resume(ref, {})
+        # Relay-style canonical clients barrier on a session.info push after create before
+        # enabling input. The create snapshot alone never released them: no event followed
+        # until a turn ran, so they sat out their whole ready timeout (#169364). Publish the
+        # info frame now that resume has attached this connection. ``lazy`` is cleared in
+        # the pushed frame only: the session is ready to accept a prompt, and the agent
+        # still builds inline on that first turn (the contract Desktop already relies on);
+        # the create result and session.info reads keep reporting the unbuilt agent.
+        try:
+            from gateway.session_local import local_session_info, publish_local_session_info
+            created_ref = SessionRef(self.authority.profile_id, result['session_id'])
+            frame = dict(local_session_info(self.authority, created_ref))
+            frame['lazy'] = False
+            publish_local_session_info(self.authority, created_ref, payload=frame)
+        except Exception:
+            logger.debug('post-create session.info publish failed', exc_info=True)
+        return result
 
     async def ping(self, ref, params):
         if not self.actor.capabilities:
