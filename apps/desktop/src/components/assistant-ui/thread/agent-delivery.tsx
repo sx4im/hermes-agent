@@ -34,6 +34,8 @@ function agentKey(value: unknown): string {
     : ''
 }
 
+const FAILED_DISPATCH_STATUSES = new Set(['blocked', 'cancelled', 'denied', 'error', 'failed', 'refused'])
+
 /**
  * Did THIS bot send a `message_agent` to `sender` in the CURRENT exchange of
  * `earlier` (the thread up to, not including, the inbound "Message from
@@ -44,7 +46,27 @@ function agentKey(value: unknown): string {
  * answer that follows it, never every later unsolicited delivery (#85884).
  * Matching the sender by handle OR display name (either may sign the inbound
  * row) errs towards "expanded": a missed fold shows content, a wrong fold hides it.
+ * A dispatch whose result definitely failed never queued a delivery, so it
+ * does not exempt the next inbound row from collapsing (#169285).
  */
+/** A dispatch that definitely never queued a delivery: an explicit failure
+ *  status, or a bare `{ error }` result (the same-turn reply guard and
+ *  policy/validation rejections return that shape with no status). Anything
+ *  else — `queued`, missing/non-object (in-flight or unparsed), unknown, and
+ *  `ambiguous` (delivery may have happened; the UI bias stays expanded) —
+ *  still counts as dispatched. `part.isError` is not consulted: rehydrated
+ *  tool parts hardcode it to false, while `part.result` survives reload. */
+function dispatchDefinitelyFailed(result: unknown): boolean {
+  if (!result || typeof result !== 'object') {
+    return false
+  }
+
+  const { error, status } = result as { error?: unknown; status?: unknown }
+  const normalized = typeof status === 'string' ? status.toLowerCase() : ''
+
+  return normalized ? FAILED_DISPATCH_STATUSES.has(normalized) : Boolean(error)
+}
+
 export function dispatchedTo(
   earlier: readonly { content?: unknown; role?: string }[],
   sender: (string | undefined)[]
@@ -72,8 +94,18 @@ export function dispatchedTo(
       continue
     }
 
-    for (const part of row.content as { args?: { target?: unknown }; toolName?: string; type?: string }[]) {
-      if (part?.type === 'tool-call' && part.toolName === 'message_agent' && keys.has(agentKey(part.args?.target))) {
+    for (const part of row.content as {
+      args?: { target?: unknown }
+      result?: unknown
+      toolName?: string
+      type?: string
+    }[]) {
+      if (
+        part?.type === 'tool-call' &&
+        part.toolName === 'message_agent' &&
+        keys.has(agentKey(part.args?.target)) &&
+        !dispatchDefinitelyFailed(part.result)
+      ) {
         return true
       }
     }

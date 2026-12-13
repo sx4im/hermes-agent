@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { deliveryTargetFromCommand, replyTextFromResult } from './agent-delivery'
+import { deliveryTargetFromCommand, dispatchedTo, replyTextFromResult } from './agent-delivery'
 
 // Sender-side inter-agent deliveries render as "Messaged X" / "Message from
 // X" notices instead of terminal transcript rows. This pins the detection
@@ -41,5 +41,36 @@ describe('reply extraction', () => {
   it('returns empty for empty results', () => {
     expect(replyTextFromResult(undefined)).toBe('')
     expect(replyTextFromResult({ output: '' })).toBe('')
+  })
+})
+
+describe('dispatchedTo result handling', () => {
+  const earlier = (result?: unknown) => [
+    {
+      role: 'assistant',
+      content: [{ type: 'tool-call', toolName: 'message_agent', args: { target: 'bot_a' }, result }]
+    }
+  ]
+
+  it('does not exempt after a rejected dispatch with a bare error result', () => {
+    expect(dispatchedTo(earlier({ error: '@bot_a messaged you this turn', reason: 'unknown' }), ['bot_a'])).toBe(false)
+  })
+
+  it('does not exempt after an explicit failure status', () => {
+    expect(dispatchedTo(earlier({ status: 'refused', error: 'nope' }), ['bot_a'])).toBe(false)
+  })
+
+  it('still exempts after a queued dispatch', () => {
+    expect(dispatchedTo(earlier({ status: 'queued', delivery_id: 'd1' }), ['bot_a'])).toBe(true)
+  })
+
+  it('still exempts after an ambiguous dispatch', () => {
+    expect(dispatchedTo(earlier({ status: 'ambiguous', delivery_id: 'd1', error: 'unknown outcome' }), ['bot_a'])).toBe(
+      true
+    )
+  })
+
+  it('still exempts when the result is missing', () => {
+    expect(dispatchedTo(earlier(undefined), ['bot_a'])).toBe(true)
   })
 })
