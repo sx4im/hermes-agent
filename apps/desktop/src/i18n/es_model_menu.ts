@@ -5,6 +5,8 @@ export const esModelMenu = {
   editModels: 'Editar modelos…',
   followDefault: 'Usar el predeterminado de Ajustes',
   refreshModels: 'Actualizar modelos',
+  refreshUpdated: (count: number) => `Modelos actualizados — ${count} ${count === 1 ? 'modelo' : 'modelos'}`,
+  refreshFailed: 'No se pudieron actualizar los modelos',
   favorites: 'Favoritos',
   addFavorite: 'Añadir a favoritos',
   removeFavorite: 'Quitar de favoritos',

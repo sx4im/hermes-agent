@@ -9,6 +9,7 @@ import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu
 import { useI18n } from '@/i18n'
 import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
+import { notify, notifyError } from '@/store/notifications'
 import { $currentModelSource } from '@/store/session'
 
 import { LocalSetupMenuRow } from './local-setup-menu-row'
@@ -65,9 +66,16 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
       // The refreshed catalog is a hint list, never a reason to move the pick:
       // a custom slug the row lacks is still what the user selected.
       queryClient.setQueryData<ModelOptionsResult>(queryKey, next)
-    } catch {
-      // Network/backend hiccup — fall back to a plain invalidate so the next
-      // open re-fetches (still cached, but no worse than before).
+
+      // Confirm the outcome: an unchanged list otherwise looks exactly like
+      // a failed refresh (#169200).
+      const count = (next.providers ?? []).reduce((total, provider) => total + (provider.models?.length ?? 0), 0)
+
+      notify({ id: 'model-refresh', kind: 'success', message: copy.refreshUpdated(count) })
+    } catch (error) {
+      // Surface the failure instead of silently repainting the cached list,
+      // then fall back to a plain invalidate so the next open re-fetches.
+      notifyError(error, copy.refreshFailed, { id: 'model-refresh-failed' })
       void queryClient.invalidateQueries({ queryKey: ['model-options'] })
     } finally {
       setRefreshing(false)

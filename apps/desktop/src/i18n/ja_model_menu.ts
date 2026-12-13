@@ -5,6 +5,8 @@ export const jaModelMenu = {
   editModels: 'モデルを編集…',
   followDefault: '設定のデフォルトを使用',
   refreshModels: 'モデルを更新',
+  refreshUpdated: (count: number) => `モデルを更新しました — ${count} 件`,
+  refreshFailed: 'モデルを更新できませんでした',
   favorites: 'お気に入り',
   addFavorite: 'お気に入りに追加',
   removeFavorite: 'お気に入りから削除',

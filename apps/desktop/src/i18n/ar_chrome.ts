@@ -387,6 +387,8 @@ export const arChrome = {
       editModels: 'تحرير النماذج',
       followDefault: 'استخدام الافتراضي من الإعدادات',
       refreshModels: 'تحديث النماذج',
+      refreshUpdated: (count: number) => `تم تحديث النماذج — ${count}`,
+      refreshFailed: 'تعذّر تحديث النماذج',
       favorites: 'المفضلة',
       addFavorite: 'إضافة إلى المفضلة',
       removeFavorite: 'إزالة من المفضلة',

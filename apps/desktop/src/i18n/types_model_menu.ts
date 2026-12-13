@@ -6,6 +6,10 @@ export interface ModelMenuTranslations {
   editModels: string
   followDefault: string
   refreshModels: string
+  /** Toast after a manual refresh succeeds, with the catalog's model count. */
+  refreshUpdated: (count: number) => string
+  /** Toast fallback when a manual refresh fails. */
+  refreshFailed: string
   favorites: string
   addFavorite: string
   removeFavorite: string

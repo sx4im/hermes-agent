@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { $customModels } from '@/store/custom-models'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
 import { $activeSessionId, $currentModel, $currentProvider, setCurrentModelSource } from '@/store/session'
 
@@ -518,6 +519,36 @@ describe('ModelMenuPanel provider collapse', () => {
     expect(onSelectModel).not.toHaveBeenCalled()
     expect($currentModel.get()).toBe('glm-4.5-air')
     expect($currentProvider.get()).toBe('zhipu')
+  })
+
+  it('confirms a successful Refresh Models with the model count', async () => {
+    clearNotifications()
+    const { content } = renderPanel()
+
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+
+    // MOCK_PROVIDERS carries 3 + 3 + 2 models; an unchanged list must not
+    // look like a silent failure (#169200).
+    await vi.waitFor(() => {
+      expect($notifications.get().map(n => n.message)).toContain('Models updated — 8 models')
+    })
+  })
+
+  it('surfaces a failed Refresh Models instead of silently repainting the cache', async () => {
+    clearNotifications()
+    getGlobalModelOptions
+      .mockResolvedValueOnce({ providers: MOCK_PROVIDERS })
+      .mockRejectedValueOnce(new Error('gateway unreachable'))
+
+    const { content } = renderPanel()
+
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+
+    await vi.waitFor(() => {
+      expect($notifications.get().some(n => n.kind === 'error')).toBe(true)
+    })
   })
 
   it('does not rewrite the provider when Refresh Models lists the same model id elsewhere', async () => {

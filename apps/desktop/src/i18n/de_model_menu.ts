@@ -5,6 +5,8 @@ export const deModelMenu = {
   editModels: 'Modelle bearbeiten…',
   followDefault: 'Standard aus den Einstellungen verwenden',
   refreshModels: 'Modelle aktualisieren',
+  refreshUpdated: (count: number) => `Modelle aktualisiert — ${count} ${count === 1 ? 'Modell' : 'Modelle'}`,
+  refreshFailed: 'Modelle konnten nicht aktualisiert werden',
   favorites: 'Favoriten',
   addFavorite: 'Zu Favoriten hinzufügen',
   removeFavorite: 'Aus Favoriten entfernen',
