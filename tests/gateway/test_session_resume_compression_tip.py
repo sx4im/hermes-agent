@@ -64,3 +64,30 @@ async def test_session_resume_still_remaps_legacy_cli_source(monkeypatch):
     result = await connection.resume(SessionRef('fixture', tip_id), {})
     assert resolved == [tip_id]
     assert result['session_id'] == owner_id
+
+
+@pytest.mark.asyncio
+async def test_session_info_remaps_compression_tip_to_owner(monkeypatch):
+    """#169218: session.info on a physical tip resolves the logical owner, not 4001."""
+    owner_ref = SessionRef('fixture', 'local-owner')
+    monkeypatch.setattr(
+        'gateway.session_local_migration.resolve_local_target',
+        lambda authority, actor, sid: owner_ref)
+    seen = {}
+
+    async def fake_snapshot_info(authority, ref):
+        seen['ref'] = ref
+        return {'session_id': ref.session_id}
+
+    monkeypatch.setattr('gateway.session_local_inventory.snapshot_info', fake_snapshot_info)
+    authority = SimpleNamespace(
+        profile_id='fixture',
+        persistence=SimpleNamespace(
+            sessions=SimpleNamespace(get=lambda sid: SimpleNamespace(source='local', chat_id='local-owner')),
+            lineage=SimpleNamespace(tip=lambda sid: sid)),
+        resolve=AsyncMock(),
+    )
+    connection = AuthorityConnection(authority, object(), {'user_id': 'owner', 'capabilities': ['session:read']})
+    result = await connection.info(SessionRef('fixture', '20261213_tip'), {'session_id': '20261213_tip'})
+    assert seen['ref'] == owner_ref
+    assert result == {'session_id': 'local-owner'}

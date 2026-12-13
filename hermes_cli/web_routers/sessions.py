@@ -338,6 +338,12 @@ def get_sessions(
             now = time.time()
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:
+                # Canonical LOCAL chats: hand out the logical chat_id clients can
+                # resume as-is; the physical compression tip stays available (#169218).
+                chat_id = s.get("chat_id")
+                if isinstance(chat_id, str) and chat_id.startswith("local-") and chat_id != s.get("id"):
+                    s["physical_session_id"] = s["id"]
+                    s["id"] = chat_id
                 s["is_active"] = _is_active(s, now)
                 s["profile"] = row_profile
                 s["is_default_profile"] = row_profile == "default"
@@ -767,13 +773,21 @@ async def get_session_mutation_snapshot(session_id: str, request: Request, profi
 
 @manage_router.get("/api/sessions/{session_id}/latest-descendant")
 async def get_session_latest_descendant(session_id: str, profile: Optional[str] = None):
-    latest, path = await asyncio.to_thread(
-        _with_db, profile, lambda store: _session_latest_descendant(session_id, store), read_only=True)
+    def _latest(store):
+        latest, path = _session_latest_descendant(session_id, store)
+        row = store.sessions.get(latest) if latest else None
+        return latest, path, getattr(row, "chat_id", None)
+
+    latest, path, chat_id = await asyncio.to_thread(
+        _with_db, profile, _latest, read_only=True)
     if not latest:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    # Canonical LOCAL chats answer with the logical chat_id (#169218).
+    canonical = chat_id if isinstance(chat_id, str) and chat_id.startswith("local-") else latest
     return {
-        "requested_session_id": path[0] if path else session_id, "session_id": latest, "path": path,
-        "changed": bool(path and latest != path[0])}
+        "requested_session_id": path[0] if path else session_id, "session_id": canonical, "path": path,
+        "physical_session_id": latest,
+        "changed": bool(path and canonical != path[0])}
 
 
 def _stored_tool_call_labels(message: dict) -> dict:

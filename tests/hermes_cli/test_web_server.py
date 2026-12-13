@@ -951,6 +951,23 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         assert resp.status_code == 200
         assert resp.json()["session_id"] == "cyc-b"
 
+    def test_compressed_local_chat_lists_canonical_id(self):
+        """#169218: list/latest-descendant hand out the logical chat_id, tip kept aside."""
+        db = open_persistence(profile_scope())
+        try:
+            seed_session(db, "20261213_tip", "local")
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                "UPDATE sessions SET chat_id='local-owner123' WHERE id='20261213_tip'"))
+        finally:
+            db.close()
+
+        rows = self.client.get("/api/sessions").json()["sessions"]
+        row = next(r for r in rows if r.get("physical_session_id") == "20261213_tip")
+        assert row["id"] == "local-owner123"
+        latest = self.client.get("/api/sessions/20261213_tip/latest-descendant").json()
+        assert latest["session_id"] == "local-owner123"
+        assert latest["physical_session_id"] == "20261213_tip"
+
     def test_latest_descendant_never_resumes_into_a_subagent_or_branch_child(self):
         """#115092: after a ws_orphan_reap the dashboard resumes the predecessor's newest descendant. A
         subagent run (``_delegate_from``) or a /branch fork (``_branched_from``) is its own conversation and

@@ -664,10 +664,28 @@ class AuthorityConnection:
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
                 'skin': await asyncio.to_thread(resolved_skin)}
 
+    def _local_owner_ref(self, ref):
+        """The logical owner ref for a canonical LOCAL compression tip, else None.
+
+        The receipt lives on the logical ``chat_id``, not the physical transcript
+        id the REST list / latest-descendant hand out (#169218), so every
+        session-scoped read resolves the tip the way ``session.resume`` does
+        (#139306) instead of refusing it ``storage_unavailable``.
+        """
+        from gateway.session_local_migration import adopts_client_history, resolve_local_target
+        from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+        store = authority_persistence(self.authority)
+        row = store.sessions.get(ref.session_id)
+        if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
+                    or adopts_client_history(self.authority, self.actor, row)):
+            return resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
+        return None
+
     async def info(self, ref, params):
         from gateway.session_local_inventory import snapshot_info
         if set(params) != {'session_id'}:
             raise AuthorityRefusal('invalid_params')
+        ref = self._local_owner_ref(ref) or ref
         await self.authority.resolve(self.actor, ref)
         return await snapshot_info(self.authority, ref)
 
@@ -770,20 +788,16 @@ class AuthorityConnection:
                 resolved_id = authority_persistence(self.authority).sessions.resolve_id(ref.session_id)
                 if resolved_id is not None:
                     ref = SessionRef(ref.profile_id, resolved_id)
-            from gateway.session_local_migration import adopts_client_history, resolve_local_target
             from gateway.session_policy_refresh import refresh_settled
-            from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
             # Another viewer's refresh mid-cleanup has committed a policy it has not published yet.
             await refresh_settled(self.authority, ref.session_id)
-            store = authority_persistence(self.authority)
-            row = store.sessions.get(ref.session_id)
             # Canonical LOCAL compression/reset segments keep the receipt on their logical
             # owner, not on the physical transcript ID the history picker / Desktop supplies
             # after list_sessions projects the tip (#139306).
-            if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
-                        or adopts_client_history(self.authority, self.actor, row)):
-                ref = resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
-            elif row:
+            owner_ref = self._local_owner_ref(ref)
+            if owner_ref is not None:
+                ref = owner_ref
+            elif authority_persistence(self.authority).sessions.get(ref.session_id):
                 # A messaging compression continuation attaches to its lineage root, the session
                 # its lane's turns stream to; the reply names that root.
                 from gateway.session_route_recovery import messaging_owner_ref
