@@ -93,3 +93,35 @@ def test_repaired_reload_commit_archives_only_held_rows(backend, scope_a, case):
     recalled = [row[0] for row in db._conn.execute(
         "SELECT content FROM messages WHERE session_id = 'sid' AND (active = 1 OR compacted = 1)").fetchall()]
     assert [recalled.count(content) for content in live] == [1] * len(live)
+
+
+def test_image_carrying_held_turn_names_its_row(backend, scope_a):
+    """An image-carrying held turn (parts-list content, no row id) is named like a text turn (#169434).
+
+    Matching only string content left it unresolved, so the commit fell back to the
+    watermark: rows another surface appended were archived unseen and the carried
+    image turn was re-sequenced by position beside its original.
+    """
+    image_turn = [
+        {"type": "text", "text": "look at this"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+    ]
+    store = backend.open(scope_a)
+    db = store.holder()
+    create_session(db, "sid", source="test")
+    append_message(db, "sid", "user", "U1")
+    append_message(db, "sid", "assistant", "A1")
+    held = get_messages_as_conversation(db, "sid", include_row_ids=True)
+    for role, content in [*UNSEEN, ("user", image_turn), ("assistant", "A3")]:
+        append_message(db, "sid", role, content)
+    held.extend(get_messages_as_conversation(db, "sid", include_row_ids=False)[2 + len(UNSEEN):])
+    watermark = get_active_message_watermark(db, "sid")
+    repair_message_sequence(None, held)
+
+    covered, unresolved = coverage_for_commit(db, "sid", held, persistence=store)
+    archive_and_compact(
+        db, "sid", [{"role": "user", "content": SUMMARY}, *held[-2:]],
+        watermark=watermark, tail_count=2, covered_ids=covered, unresolved_held=unresolved)
+
+    live = [row["content"] for row in get_messages(db, "sid")]
+    assert live == [SUMMARY, image_turn, "A3", "UNSEEN_USER", "UNSEEN_REPLY"]

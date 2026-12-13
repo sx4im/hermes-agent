@@ -8,7 +8,7 @@ from session_rules.turns import MESSAGE_UID, message_uid_or_none
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import (
-    _decode_content, _encode_content, _loaded_view_content, _row_identity, _serialized_message_row,
+    _decode_content, _loaded_view_content, _row_identity, _serialized_message_row,
 )
 from persistence.sqlite.conversation._store.messages_sql import _parse_tool_calls
 from persistence.sqlite.conversation._store.rules import DB_ROW_SNAPSHOT, coerce_epoch
@@ -301,14 +301,32 @@ def _resolve_carried_row_ids(
 
 
 def _matching_active_ids(holder: StoreHolder, conn, session_id: str, message: dict[str, Any]) -> list[int]:
-    """Active row ids whose stored role and content equal *message*. Empty when it was never persisted."""
-    content = message.get("content")
-    if not isinstance(content, str):
-        return []
-    stored = _encode_content(_loaded_view_content(message.get("role", "unknown"), content))
-    return [int(row["id"]) for row in conn.execute(
-        "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND content = ?",
-        (session_id, message.get("role"), stored)).fetchall()]
+    """Active row ids whose stored identity equals *message*. Empty when it was never persisted.
+
+    Multimodal (image-carrying) content is a parts list, not a string: matching only
+    strings left those held rows unnamed, so the commit fell back to the watermark
+    and re-sequenced rows by position instead of naming the row the compressor held
+    (#169434). Compare through ``_row_identity`` (the writer's own encoding, either
+    content shape), and when the dict carries its ``message_uid`` require the row to
+    carry the same one, so equal payloads from another occurrence never claim it.
+    """
+    role = message.get("role", "unknown")
+    identity = _row_identity(
+        role, message.get("content"), message.get("tool_call_id"),
+        _parse_tool_calls(message.get("tool_calls")))
+    uid = message_uid_or_none(message)
+    matches = []
+    for row in conn.execute(
+            "SELECT id, role, content, tool_call_id, tool_calls, message_uid FROM messages "
+            "WHERE session_id = ? AND active = 1 AND role = ? ORDER BY id",
+            (session_id, role)).fetchall():
+        if uid is not None and row[MESSAGE_UID] not in (None, uid):
+            continue
+        if identity == _row_identity(
+                row["role"], _decode_content(row["content"]), row["tool_call_id"],
+                _parse_tool_calls(row["tool_calls"])):
+            matches.append(int(row["id"]))
+    return matches
 
 
 def _matching_retired_ids(
