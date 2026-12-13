@@ -127,6 +127,10 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
   return out
 }
 
+/** The live row for a turn the authority just started: same timeline collapse as reload. */
+export const liveStartedMessage = (text: string, displayKind?: string | null): Msg | undefined =>
+  toTranscriptMessages([{ display_kind: displayKind ?? undefined, role: 'user', text }])[0]
+
 export const fmtDuration = (ms: number) => {
   const t = Math.max(0, Math.floor(ms / 1000))
   const h = Math.floor(t / 3600)

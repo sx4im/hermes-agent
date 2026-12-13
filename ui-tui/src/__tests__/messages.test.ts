@@ -7,9 +7,21 @@ import { describe, expect, it } from 'vitest'
 
 import { fmtMsgTimestamp, MessageLine } from '../components/messageLine.js'
 import { MAX_HISTORY } from '../config/limits.js'
-import { toTranscriptMessages } from '../domain/messages.js'
+import { liveStartedMessage, toTranscriptMessages } from '../domain/messages.js'
 import { appendTranscriptMessage, capTranscriptHistory, upsert } from '../lib/messages.js'
 import { DEFAULT_THEME } from '../theme.js'
+
+describe('liveStartedMessage', () => {
+  it('collapses a live process_complete notice like the transcript reload', () => {
+    const live = liveStartedMessage('[IMPORTANT: Background process proc_1 completed]', 'process_complete')
+
+    expect(live?.role).toBe('system')
+    expect(live?.kind).toBe('event')
+    expect(live?.text).not.toContain('IMPORTANT')
+    expect(liveStartedMessage('typed prompt')).toEqual({ role: 'user', text: 'typed prompt' })
+    expect(liveStartedMessage('[System: hidden]', 'hidden')).toBeUndefined()
+  })
+})
 
 describe('toTranscriptMessages', () => {
   it('preserves assistant tool-call rows so resume does not drop prior turns', () => {

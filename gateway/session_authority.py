@@ -548,11 +548,13 @@ class SessionAuthority:
             text = payload.get('native_text_v1', {}).get('event', {}).get('text', '')
         from gateway.session_queued_controls import queued_controls
         # The automation descriptor ``session_automation.admission_display`` reads its card from.
-        automation = bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
+        descriptor = payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+        automation = bool(descriptor)
         return PendingAdmission(**vars(self._receipt(row)), input_id=row['request_id'], text=text,
                                 controls=queued_controls(self, row), steering=row['outcome'] == STEERING,
                                 client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
-                                display_kind=(payload.get('display_v1') or {}).get('kind'))
+                                display_kind=(payload.get('display_v1') or {}).get('kind')
+                                or descriptor.get('display_kind'))
 
     def _publish_pending(self, ref):
         from gateway.session_retirement import restore_retired

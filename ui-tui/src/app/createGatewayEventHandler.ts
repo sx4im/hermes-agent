@@ -17,6 +17,7 @@ import type { UsageLimit } from '@hermes/shared/plan-usage'
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
 import { STREAM_BATCH_MS } from '../config/timing.js'
 import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
+import { liveStartedMessage } from '../domain/messages.js'
 import { mergeUsage, usageFromTick } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
 import { billingDialogCopy, usageLimitDialog } from '../lib/billingDialog.js'
@@ -675,7 +676,11 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
     markBubbleShown(started.input_id)
     // Submitted here: show it as it was typed, chips and their sections.
     const pastes = started.user ? takePastes(started.user) : undefined
-    appendMessage({ role: 'user', text: pastes?.display ?? started.user, ...(pastes && { pastes: pastes.pastes }) })
+    const live = liveStartedMessage(pastes?.display ?? started.user, started.display_kind)
+
+    if (live) {
+      appendMessage(live.role === 'user' && pastes ? { ...live, pastes: pastes.pastes } : live)
+    }
   }
 
   // A replayed snapshot can be the only terminal signal after reconnect.
