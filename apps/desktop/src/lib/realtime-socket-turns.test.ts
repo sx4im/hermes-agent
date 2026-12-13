@@ -77,4 +77,60 @@ describe('ResponseTurns', () => {
 
     expect(io.create).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['close', 'nudge'],
+    ['nudge', 'close']
+  ] as const)('a deferred %s and %s both run, each instruction with its own response', (first, second) => {
+    const events: string[] = []
+    const io = { create: vi.fn(() => events.push('create')), say: vi.fn() }
+    const turns = new ResponseTurns(io)
+
+    turns.speak('First of three picks.', true)
+    turns.responseCreated('say1')
+    turns.requestResponse(first, () => events.push(`${first} note`))
+    turns.requestResponse(second, () => events.push(`${second} note`))
+    // Neither instruction is sent while both turns wait for the slot.
+    expect(events).toEqual([])
+
+    turns.responseDone('say1')
+    expect(events).toEqual([`${first} note`, 'create'])
+    turns.responseCreated('first')
+    turns.responseDone('first')
+    expect(events).toEqual([`${first} note`, 'create', `${second} note`, 'create'])
+  })
+
+  it('dropRelayed drops only the deferred close, a waiting nudge still runs', () => {
+    const events: string[] = []
+    const io = { create: vi.fn(() => events.push('create')), say: vi.fn() }
+    const turns = new ResponseTurns(io)
+
+    turns.speak('First of three picks.', true)
+    turns.responseCreated('say1')
+    turns.requestResponse('close', () => events.push('close note'))
+    turns.requestResponse('nudge', () => events.push('nudge note'))
+    turns.dropRelayed()
+    turns.responseDone('say1')
+
+    expect(events).toEqual(['nudge note', 'create'])
+  })
+
+  it('a progress line yields to a waiting nudge and is dropped by the answer, the nudge still runs', () => {
+    const events: string[] = []
+    const io = { create: vi.fn(() => events.push('create')), say: vi.fn() }
+    const turns = new ResponseTurns(io)
+
+    turns.speak('Working on it.', true)
+    turns.responseCreated('say1')
+    turns.requestResponse('progress', () => events.push('progress note'))
+    turns.requestResponse('nudge', () => events.push('nudge note'))
+    turns.requestResponse('progress', () => events.push('late progress note'))
+    turns.speak('Lisbon will be warmest this weekend.', true)
+    turns.responseDone('say1')
+    expect(io.say).toHaveBeenCalledWith('Lisbon will be warmest this weekend.')
+    turns.responseCreated('say2')
+    turns.responseDone('say2')
+
+    expect(events).toEqual(['nudge note', 'create'])
+  })
 })

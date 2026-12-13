@@ -37,10 +37,12 @@ export class ResponseTurns {
   /** The response being asked for reads out text Hermes handed over, and the responses that did. */
   private requestingRelayed = false
   private readonly relayedResponses = new Set<string>()
-  /** Sent once the response in progress is done and the user is not talking. */
-  private readonly afterResponse: Array<() => void> = []
-  /** What the turn waiting in `afterResponse` is. */
-  private deferredKind: TurnKind | null = null
+  /**
+   * Turns waiting for the slot, in arrival order. Each `note` (the instruction the turn answers)
+   * is sent only when its own turn gets the slot, just before its `create`, so a waiting turn
+   * never pairs with another turn's instruction.
+   */
+  private readonly afterResponse: Array<{ create: () => void; kind: TurnKind; note: () => void }> = []
   private userSpeaking = false
   /**
    * The user's turn after they stop talking: `awaiting` the server's answer (up to
@@ -153,9 +155,8 @@ export class ResponseTurns {
     // Hermes' answer is here: a progress line (or a hand-off's restatement) still waiting would be
     // said after it, as if the task were still running, and restate the answer from its notes. A
     // long answer's close and a nudge to answer the user are not stale: they still run.
-    if (relayed && this.deferredKind === 'progress') {
-      this.afterResponse.length = 0
-      this.deferredKind = null
+    if (relayed) {
+      this.dropDeferred('progress')
     }
 
     if (!this.canStartTurn() || this.speechQueue.length > 0) {
@@ -168,37 +169,33 @@ export class ResponseTurns {
   }
 
   /** Ask the model for a turn now, or once the slot is free and the user is not talking. `note`
-   *  sends the instruction the turn answers: a waiting progress line's goes with its turn, so one
-   *  dropped or skipped never reaches the model. */
+   *  sends the instruction the turn answers: it goes with its turn, so one dropped or skipped
+   *  never reaches the model, and a waiting turn's instruction is never sent ahead of another. */
   requestResponse(kind: TurnKind = 'progress', note: () => void = () => {}): void {
     const create = () => {
       this.reserveSlot(kind === 'close')
       this.io.create()
     }
 
-    if (this.canStartTurn()) {
+    if (this.canStartTurn() && this.afterResponse.length === 0 && this.speechQueue.length === 0) {
       note()
       create()
 
       return
     }
 
-    // A waiting nudge already makes the model speak: a progress line must not take its place.
-    if (kind === 'progress' && this.deferredKind === 'nudge') {
+    // A waiting nudge already makes the model speak: a progress line must not queue behind it.
+    if (kind === 'progress' && this.afterResponse.some(entry => entry.kind === 'nudge')) {
       return
     }
 
+    // Only the latest progress line is worth saying; its predecessors' notes were never sent.
     if (kind === 'progress') {
-      this.afterResponse.splice(0, this.afterResponse.length, () => {
-        note()
-        create()
-      })
-    } else {
-      note()
-      this.afterResponse.splice(0, this.afterResponse.length, create)
+      this.dropDeferred('progress')
     }
 
-    this.deferredKind = kind
+    this.afterResponse.push({ create, kind, note })
+    this.pump()
   }
 
   /** The request was replaced: its sentences, and the close of its long answer, still waiting for
@@ -207,16 +204,20 @@ export class ResponseTurns {
     const kept = this.speechQueue.filter(entry => !entry.relayed)
     this.speechQueue.splice(0, this.speechQueue.length, ...kept)
 
-    if (this.deferredKind === 'close') {
-      this.afterResponse.length = 0
-      this.deferredKind = null
-    }
+    this.dropDeferred('close')
   }
 
   dispose(): void {
     window.clearTimeout(this.ackTimer)
     window.clearTimeout(this.settleTimer)
     this.speechQueue.length = 0
+    this.afterResponse.length = 0
+  }
+
+  /** Drop waiting turns of one kind; other kinds still run, and dropped notes were never sent. */
+  private dropDeferred(kind: TurnKind): void {
+    const kept = this.afterResponse.filter(entry => entry.kind !== kind)
+    this.afterResponse.splice(0, this.afterResponse.length, ...kept)
   }
 
   private reserveSlot(relayed = false): void {
@@ -259,10 +260,12 @@ export class ResponseTurns {
       return
     }
 
-    this.deferredKind = null
+    // One deferred turn per slot: the rest wait for this response to finish.
+    const next = this.afterResponse.shift()
 
-    for (const next of this.afterResponse.splice(0)) {
-      next()
+    if (next) {
+      next.note()
+      next.create()
     }
   }
 
