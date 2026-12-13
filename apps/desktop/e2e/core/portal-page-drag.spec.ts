@@ -109,6 +109,9 @@ test('a redesign page drags the window across its top band, clear of its control
     // already drags) adds none, and a link in the zone stays clickable.
     expect((await strip(page, '[data-testid="stripless-zone"]')).region).toBe('drag')
     expect(await region(page, '[data-testid="stripless-zone"] a')).toBe('no-drag')
+    // A plugin page's embedded frame takes its own clicks in the band: its controls are in its
+    // own document, so the frame itself is the carve-out.
+    expect(await region(page, '[data-testid="stripless-zone"] iframe')).toBe('no-drag')
     expect((await strip(page, '[data-testid="strip-zone"]')).region).not.toBe('drag')
   } finally {
     await page.close()

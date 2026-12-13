@@ -41,6 +41,7 @@ function PageDragFixture() {
         </OverlayView>
         <div data-testid="stripless-zone" data-tree-group="stripless" data-window-top="true" data-zone-page="true">
           <a href="#/connections">Connections</a>
+          <iframe src="about:blank" title="Plugin page" />
         </div>
         <div
           data-testid="strip-zone"

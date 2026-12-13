@@ -30,7 +30,10 @@
     right: max(0px, calc(var(--window-controls-right, 0px) - var(--portal-workspace-inset-end)));
   }
 
-  /* Later in document order than the strip, so these win wherever they cross it. */
+  /* Later in document order than the strip, so these win wherever they cross it. An embedded
+     frame carves out as a whole: its controls live in its own document, so none of them can
+     carve out individually, and a plugin page's top band would otherwise start a window move
+     instead of reaching the frame. */
   :root[data-shell='portal']
     :is([data-overlay-surface][data-page-surface], [data-tree-group][data-zone-page])
     :is(
@@ -40,6 +43,7 @@
       select,
       textarea,
       summary,
+      iframe,
       [contenteditable='true'],
       [role='button'],
       [role='checkbox'],
