@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import json as jsonlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from hermes_cli import profiles as profiles_mod
-from hermes_cli import profile_describer as describer
+from hermes_cli import profile_cmd, profile_describer as describer
 
 
 @pytest.fixture
@@ -122,3 +123,23 @@ def test_describer_refuses_to_overwrite_user_authored(profile_env, monkeypatch):
     assert profiles_mod.read_profile_meta(profile_env)["description"] == "curated"
 
 
+
+
+def test_profile_describe_empty_text_clears_description(registered_profile, capsys):
+    """An explicitly passed --text '' is a clear, not a show (#169253)."""
+    profiles_mod.write_profile_meta(
+        registered_profile, description="old description", description_auto=True,
+    )
+    args = SimpleNamespace(
+        profile_name="myprof", text="", auto=False, overwrite=False,
+        all_missing=False,
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        profile_cmd._profile_describe(args)
+
+    assert exc.value.code == 0
+    assert "Description updated for 'myprof'." in capsys.readouterr().out
+    meta = profiles_mod.read_profile_meta(registered_profile)
+    assert meta["description"] == ""
+    assert meta["description_auto"] is False
