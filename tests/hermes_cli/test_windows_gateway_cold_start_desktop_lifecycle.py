@@ -212,3 +212,47 @@ def test_service_supervised_running_profile_is_not_cold_started(monkeypatch, tmp
     assert token["services"] == ["HermesGw-beta"]
     assert token["profiles"] == {}
     assert "cold_start_profiles" not in token
+
+
+def _task_xml(enabled: str | None) -> str:
+    settings = "" if enabled is None else f"<Enabled>{enabled}</Enabled>"
+    return (
+        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+        f"<Settings>{settings}</Settings></Task>"
+    )
+
+
+def _autostart_fixture(monkeypatch, *, startup=False, registered=True, xml=None):
+    monkeypatch.setattr(gateway_windows, "is_startup_entry_installed", lambda: startup)
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: registered)
+    monkeypatch.setattr(gateway_windows, "_query_scheduled_task_xml", lambda _name: xml)
+
+
+def test_disabled_scheduled_task_is_not_an_autostart_signal(monkeypatch):
+    """#169146: a disabled Hermes_Gateway task is "don't run this gateway"; the post-update
+    cold-start must not treat registration alone as wanting one."""
+    _autostart_fixture(monkeypatch, xml=_task_xml("false"))
+    assert update_cmd_windows._windows_autostart_enabled(gateway_windows) is False
+    monkeypatch.setattr(update_cmd, "_desktop_owns_gateway_lifecycle", lambda: False)
+    assert update_cmd_windows._windows_cold_start_plan() is None
+
+
+@pytest.mark.parametrize("xml", [_task_xml("true"), _task_xml(None), None, "<not-xml"])
+def test_enabled_or_uninspectable_task_still_cold_starts(monkeypatch, xml):
+    """Enabled, absent <Enabled> (means enabled), and uninspectable XML (fail open) all keep
+    the existing cold-start behaviour."""
+    _autostart_fixture(monkeypatch, xml=xml)
+    assert update_cmd_windows._windows_autostart_enabled(gateway_windows) is True
+    monkeypatch.setattr(update_cmd, "_desktop_owns_gateway_lifecycle", lambda: False)
+    token = update_cmd_windows._windows_cold_start_plan()
+    assert token is not None and token["cold_start_if_installed"] is True
+
+
+def test_startup_entry_counts_even_with_disabled_task(monkeypatch):
+    _autostart_fixture(monkeypatch, startup=True, xml=_task_xml("false"))
+    assert update_cmd_windows._windows_autostart_enabled(gateway_windows) is True
+
+
+def test_no_autostart_entry_does_not_cold_start(monkeypatch):
+    _autostart_fixture(monkeypatch, registered=False)
+    assert update_cmd_windows._windows_autostart_enabled(gateway_windows) is False

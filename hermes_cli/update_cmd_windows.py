@@ -774,10 +774,31 @@ def _restore_windows_gateway_service(name: str, *, timeout: float = 60.0) -> Non
         raise RuntimeError(f"Windows service {name} did not reach a restorable state within {timeout:.0f}s")
 
 
-def _windows_cold_start_plan() -> dict | None:
-    """Pause token for the no-running-gateway case: cold-start after update when an autostart entry exists.
+def _windows_autostart_enabled(gateway_windows) -> bool:
+    """True when an autostart entry exists and has not been switched off.
 
-    An installed autostart entry is an explicit "I want a gateway" signal; a gateway that died between
+    A registered-but-disabled Scheduled Task is the user saying "don't run this gateway" (the
+    runtime/ensure path refuses it as ``service_disabled``), so registration alone is not an
+    "I want a gateway" signal. A Startup-folder entry has no disabled state and still counts.
+    An uninspectable task XML fails open, matching ``_query_scheduled_task_xml``: a localized
+    ``schtasks`` failure is not evidence the user disabled anything. Absent ``<Enabled>`` means
+    enabled, as in the runtime service identity check.
+    """
+    if gateway_windows.is_startup_entry_installed():
+        return True
+    if not gateway_windows.is_task_registered():
+        return False
+    xml = gateway_windows._query_scheduled_task_xml(gateway_windows.get_task_name())
+    leaves = gateway_windows._task_xml_leaf_values(xml) if xml else None
+    if leaves is None:
+        return True
+    return leaves.get("Task/Settings/Enabled", "true").lower() not in ("false", "0")
+
+
+def _windows_cold_start_plan() -> dict | None:
+    """Pause token for the no-running-gateway case: cold-start after update when autostart is on.
+
+    An enabled autostart entry is an explicit "I want a gateway" signal; a gateway that died between
     updates would otherwise stay down until next login (resume only relaunches what was running).
     Desktop-owned lifecycle -> ``None`` (spawning ``gateway run`` beside Desktop races ports/state);
     the skip is ownership, not liveness — except when the start attestation reports a vouched-for
@@ -792,7 +813,7 @@ def _windows_cold_start_plan() -> dict | None:
     from hermes_cli.update_cmd import _desktop_owns_gateway_lifecycle
     from hermes_cli import gateway_windows
     with _best_effort('Could not check Windows gateway autostart state before update: %s'):
-        if not gateway_windows.is_installed():
+        if not _windows_autostart_enabled(gateway_windows):
             return None
         token = {"resume_needed": True, "profiles": {}, "unmapped_pids": [], "unmapped": [], "cold_start_if_installed": True}
         with _best_effort('Could not check Desktop gateway-lifecycle ownership before update: %s'):
