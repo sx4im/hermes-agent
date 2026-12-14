@@ -11,6 +11,7 @@ a name holding newlines could forge whole context lines. The shared-session
 
 from types import SimpleNamespace
 
+from gateway.session import _hash_sender_id
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
 
@@ -46,3 +47,30 @@ class TestObserveAttributionBrackets:
         assert _attributed("Bob") == "[Bob|12345]\ngo AB12"
         assert _attributed("") == "[12345|12345]\ngo AB12"
         assert _attributed(None, text="") == "[12345|12345]\n"
+
+
+class TestObserveAttributionRedactPii:
+    def _enable_redact_pii(self, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.config.load_config_readonly",
+            lambda: {"privacy": {"redact_pii": True}},
+        )
+
+    def test_user_id_hashed_when_redact_pii_enabled(self, monkeypatch):
+        self._enable_redact_pii(monkeypatch)
+        out = _attributed("Alice", user_id="11111")
+        assert out == f"[Alice|{_hash_sender_id('11111')}]\ngo AB12"
+        assert "11111" not in out
+
+    def test_name_fallback_hashed_when_redact_pii_enabled(self, monkeypatch):
+        self._enable_redact_pii(monkeypatch)
+        hashed = _hash_sender_id("11111")
+        assert _attributed("", user_id="11111") == f"[{hashed}|{hashed}]\ngo AB12"
+        assert _attributed(None, user_id="11111") == f"[{hashed}|{hashed}]\ngo AB12"
+
+    def test_user_id_unchanged_when_redact_pii_disabled(self, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.config.load_config_readonly",
+            lambda: {"privacy": {"redact_pii": False}},
+        )
+        assert _attributed("Alice", user_id="11111") == "[Alice|11111]\ngo AB12"

@@ -5612,9 +5612,38 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Return a chat/topic-scoped source for observed Telegram group context."""
         return dataclasses.replace(source, user_id=None, user_name=None, user_id_alt=None, shared_session=True)
 
+    def _telegram_redact_pii_enabled(self, source) -> bool:
+        """Whether ``privacy.redact_pii`` applies to this Telegram source.
+
+        Read per message in the routed profile scope, matching the gateway
+        paths that hash sender IDs for the model. Fail open like those paths
+        when config cannot be loaded.
+        """
+        try:
+            scope = self._media_delivery_scope(source)
+        except Exception:
+            scope = contextlib.nullcontext()
+        try:
+            with scope:
+                from hermes_cli.config import load_config_readonly
+
+                enabled = bool((load_config_readonly().get("privacy") or {}).get("redact_pii", False))
+            from gateway.session import _should_redact_pii
+
+            return _should_redact_pii(Platform.TELEGRAM, enabled)
+        except Exception:
+            return False
+
     def _telegram_group_observe_attributed_text(self, event: MessageEvent) -> str:
         user_id = event.source.user_id or "unknown"
-        return f"[{tag_safe_display_name(event.source.user_name or user_id)}|{user_id}]\n{event.text or ''}"
+        name = event.source.user_name or user_id
+        if user_id != "unknown" and self._telegram_redact_pii_enabled(event.source):
+            from gateway.session import _hash_sender_id
+
+            hashed = _hash_sender_id(user_id)
+            name = hashed if name == user_id else name
+            user_id = hashed
+        return f"[{tag_safe_display_name(name)}|{user_id}]\n{event.text or ''}"
 
     def _telegram_group_observe_channel_prompt(self) -> str:
         username = self._current_bot_username() or "unknown"
