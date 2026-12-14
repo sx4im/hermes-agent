@@ -22,6 +22,7 @@ def _entry(
     cred_id: str = "cred-1",
     priority: int = 0,
     failure_reason: str | None = None,
+    access_token: str = "***",
 ) -> dict:
     entry = {
         "id": cred_id,
@@ -29,7 +30,7 @@ def _entry(
         "auth_type": "api_key",
         "priority": priority,
         "source": "manual",
-        "access_token": "***",
+        "access_token": access_token,
         "base_url": "https://openrouter.ai/api/v1",
         "last_status": "exhausted",
         "last_status_at": time.time() - age_seconds,
@@ -125,7 +126,7 @@ def test_multi_key_429_keeps_full_bench(tmp_path, monkeypatch):
         monkeypatch,
         [
             _entry(429, age_seconds=90, cred_id="cred-1", priority=0),
-            _entry(429, age_seconds=90, cred_id="cred-2", priority=1),
+            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token="key-2"),
         ],
     )
     assert pool.has_available() is False
@@ -161,7 +162,7 @@ def test_multi_key_unverified_billing_400_recovers_quickly(tmp_path, monkeypatch
             _entry(400, age_seconds=90, cred_id="cred-1", priority=0,
                    failure_reason="billing_unverified"),
             _entry(400, age_seconds=90, cred_id="cred-2", priority=1,
-                   failure_reason="billing_unverified"),
+                   failure_reason="billing_unverified", access_token="key-2"),
         ],
     )
     entry = pool.select()
@@ -193,3 +194,30 @@ def test_unverified_billing_ttl_values(tmp_path, monkeypatch):
         _exhausted_ttl(402, sole_credential=True, failure_reason="billing_unverified")
         == EXHAUSTED_TTL_DEFAULT_SECONDS
     )
+
+
+def test_twin_entries_sharing_one_key_429_recovers_after_short_cooldown(tmp_path, monkeypatch):
+    """Two rows for one key offer no rotation, so the sole cooldown applies."""
+    pool = _load(
+        tmp_path,
+        monkeypatch,
+        [
+            _entry(429, age_seconds=90, cred_id="cred-1", priority=0),
+            _entry(429, age_seconds=90, cred_id="cred-2", priority=1),
+        ],
+    )
+    assert pool.has_available() is True
+    assert pool.select() is not None
+
+
+def test_two_distinct_keys_429_keeps_full_bench(tmp_path, monkeypatch):
+    pool = _load(
+        tmp_path,
+        monkeypatch,
+        [
+            _entry(429, age_seconds=90, cred_id="cred-1", priority=0, access_token="key-1"),
+            _entry(429, age_seconds=90, cred_id="cred-2", priority=1, access_token="key-2"),
+        ],
+    )
+    assert pool.has_available() is False
+    assert pool.select() is None
