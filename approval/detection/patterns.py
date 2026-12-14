@@ -517,6 +517,48 @@ _GIT_PUSH_ARG_START = r'''\s["']?'''
 _DEV_TCP_REDIRECT_DESCRIPTION = "reverse shell via /dev/tcp or /dev/udp redirect"
 # PowerShell verbs/aliases that write a registry key when given a provider path.
 _REG_WRITE_VERB = r'(?:sp|si|ni|set-item|new-item|md|mkdir)'
+# Docker/Podman daemon-env assignment (#169684): only an assignment that applies to a command
+# redirects the daemon, so the name must sit in an assignment position, not in quoted or bare
+# echo/printf/grep text (`echo "DOCKER_HOST=$DOCKER_HOST"` is a read-only diagnostic). Anchored
+# to a line start: the quote-aware _mark_command_starts variant puts a newline before every real
+# segment start (`;`, `&&`, `(`, `then`, ...), and quoted separators are never marked, so the
+# anchor needs no separator class of its own. A quoted assignment argument still counts where
+# the shell strips the quotes and applies it (`export "DOCKER_HOST=..."`, `env "DOCKER_HOST=..."
+# docker ps`, `ssh host "DOCKER_HOST=... docker ps"`).
+_DAEMON_ENV_VAR = r'(?:docker_host|docker_context|container_host|container_connection)'
+# Assignments and redirections may precede the daemon assignment in one simple command
+# (`FOO=1 >log DOCKER_HOST=... docker ps`); a redirection target never looks like an
+# assignment, so `> DOCKER_HOST=... docker ps` (a file named that) stays out.
+_DAEMON_ENV_PRIOR_ASSIGNMENTS = (
+    r'(?:[a-z_]\w*\+?=(?:"[^"]*"|\'[^\']*\'|\S+)\s+'
+    r'|(?:[0-9]*>>?|[0-9]*<|&>>?)(?:(?![a-z_]\w*\+?=)\S+|\s+(?![a-z_]\w*\+?=)\S+)\s+)*'
+)
+# Wrapper flags, each with an optional value; a value never looks like an assignment, so
+# `env -u FOO DOCKER_HOST=...` reads FOO as the -u value while `env -i DOCKER_HOST=...`
+# leaves the assignment for the tail below. A bare `-` is a flag too (`env - ...`).
+_DAEMON_ENV_WRAPPER_FLAGS = r'(?:\s+-(?:\S+(?:\s+(?![a-z_]\w*\+?=)[^-\s]\S*)?)?)*'
+_DAEMON_ENV_WRAPPER = (
+    r'(?:\S*/)?(?:env|sudo|nohup|setsid|time|command|exec|watch|xargs|nice)'
+    + _DAEMON_ENV_WRAPPER_FLAGS + r'\s+'
+    r'|(?:\S*/)?timeout' + _DAEMON_ENV_WRAPPER_FLAGS + r'\s+\S+\s+'
+)
+_DAEMON_ENV_EXPORT = (
+    r'(?:builtin\s+)?(?:export|declare|typeset|local|readonly)(?:\s+-\S+)*\s+'
+    + _DAEMON_ENV_PRIOR_ASSIGNMENTS + r'["\']?' + _DAEMON_ENV_VAR + r'\+?=\S+'
+)
+_DAEMON_ENV_ASSIGNMENT = (
+    r'(?:^|\n)\s*' + _DAEMON_ENV_PRIOR_ASSIGNMENTS + r'(?:'
+    + r'(?:' + _DAEMON_ENV_WRAPPER + r')*' + _DAEMON_ENV_PRIOR_ASSIGNMENTS + _DAEMON_ENV_VAR + r'\+?=\S+'
+    + r'|(?:' + _DAEMON_ENV_WRAPPER + r')+' + _DAEMON_ENV_PRIOR_ASSIGNMENTS + r'["\']' + _DAEMON_ENV_VAR + r'\+?=\S+'
+    + r'|' + _DAEMON_ENV_EXPORT
+    + r'|(?:\S*/)?ssh' + _DAEMON_ENV_WRAPPER_FLAGS + r'\s+[^\s-]\S*\s+["\']?(?:'
+    + _DAEMON_ENV_PRIOR_ASSIGNMENTS + _DAEMON_ENV_VAR + r'\+?=\S+|' + _DAEMON_ENV_EXPORT
+    + r'|(?:' + _DAEMON_ENV_WRAPPER + r')+' + _DAEMON_ENV_PRIOR_ASSIGNMENTS + r'["\']?' + _DAEMON_ENV_VAR + r'\+?=\S+)'
+    + r'|eval\s+["\']?(?:' + _DAEMON_ENV_PRIOR_ASSIGNMENTS + _DAEMON_ENV_VAR + r'\+?=\S+|' + _DAEMON_ENV_EXPORT + r')'
+    + r'|\$env:' + _DAEMON_ENV_VAR + r'\s*\+?=\s*\S+'
+    + r'|set\s+["\']?' + _DAEMON_ENV_VAR + r'=\S+'
+    + r')'
+)
 
 DANGEROUS_PATTERNS = [
     # A drive letter is a root too (`rm X:/f`; `X:\f` arrives as `X:/f` via the Windows-path variant).
@@ -732,7 +774,7 @@ DANGEROUS_PATTERNS = [
     (r'\bdocker\s+context\s+use\b', "docker context use (switches default daemon for future commands)"),
     (r'\bpodman\s+' + _GLOBAL_FLAGS + r'(?:--url|--connection|--identity)[=\s]+\S+', "podman with remote daemon redirect (--url/--connection/--identity)"),
     (r'\bpodman\s+' + _GLOBAL_FLAGS + r'(?:-r\b|--remote\b)', "podman remote mode (-r/--remote: remote daemon)"),
-    (r'\b(?:docker_host|docker_context|container_host|container_connection)=\S+', "docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)"),
+    (_DAEMON_ENV_ASSIGNMENT, "docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)"),
     # Container lifecycle (docker.sock mounts let the agent stop/kill containers) always needs
     # consent. Global flags between docker/compose and the verb and the legacy `docker-compose`
     # binary are allowed so a flag can't slip past.
@@ -939,11 +981,14 @@ for _canonical_key, _legacy_key in [
 
 # Regex edits change a pattern's regex-derived legacy key; keep each pre-change spelling resolvable so
 # approvals stored under it still match: (?-i:-D) scoping, the optional drive letter (#38964), and
-# `git reset --hard` accepting abbreviated `--h`/`--ha`/`--har`.
+# `git reset --hard` accepting abbreviated `--h`/`--ha`/`--har`, and the daemon-env rule
+# anchoring to assignment positions (#169684).
 for _canonical_key, _old_key in [
     ("git branch force delete", r"git\s+branch\s+-D"),
     ("delete in root path", r"rm\s+(-[^\s]*\s+)*/"),
     ("git reset --hard (destroys uncommitted changes)", r"git\s+reset\s+--hard"),
+    ("docker/podman daemon redirect via environment (DOCKER_HOST/CONTAINER_HOST)",
+     r"(?:docker_host|docker_context|container_host|container_connection)=\S+"),
 ]:
     _PATTERN_KEY_ALIASES.setdefault(_canonical_key, set()).add(_old_key)
     _PATTERN_KEY_ALIASES.setdefault(_old_key, set()).add(_canonical_key)

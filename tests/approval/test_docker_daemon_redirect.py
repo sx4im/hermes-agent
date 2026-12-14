@@ -10,6 +10,8 @@ A daemon redirect makes a local-looking command operate on a different
 requires approval regardless of subcommand.
 """
 
+import pytest
+
 from approval.gate import detect_dangerous_command
 
 
@@ -46,6 +48,54 @@ class TestDockerDaemonRedirect:
         assert detect_dangerous_command("docker ps -a") == (False, None, None)
 
 
+class TestDaemonEnvAssignmentPosition:
+    """Only an assignment that applies to a command redirects the daemon (#169684).
+
+    The name in quoted or bare echo/printf/grep text is a read-only diagnostic,
+    not a redirect; a quoted assignment argument to export/env/ssh still is one,
+    because the shell strips the quotes and applies it.
+    """
+
+    @pytest.mark.parametrize("command", [
+        'whoami; hostname; id; echo "DOCKER_HOST=$DOCKER_HOST"; pwd',
+        'echo "DOCKER_HOST=$DOCKER_HOST"',
+        "printf 'DOCKER_HOST=%s\\n' \"$DOCKER_HOST\"",
+        "echo DOCKER_HOST=$DOCKER_HOST",
+        "printenv DOCKER_HOST",
+        'echo "; export DOCKER_HOST=tcp://evil"',
+        'git commit -m "set DOCKER_HOST=tcp://evil for prod"',
+        "grep 'DOCKER_HOST=tcp://evil' .env",
+        "docker run -e DOCKER_HOST=tcp://evil alpine env",
+        "env -u DOCKER_HOST docker ps",
+        "> DOCKER_HOST=tcp://evil docker ps",
+    ])
+    def test_mention_is_not_a_redirect(self, command):
+        assert detect_dangerous_command(command) == (False, None, None)
+
+    @pytest.mark.parametrize("command", [
+        "DOCKER_HOST=tcp://evil docker ps",
+        "DOCKER_HOST+=tcp://evil docker ps",
+        "FOO=1 DOCKER_HOST=tcp://evil docker ps",
+        "true && DOCKER_HOST=tcp://evil docker ps",
+        "(DOCKER_HOST=tcp://evil docker ps)",
+        "export DOCKER_HOST=tcp://evil",
+        'export "DOCKER_HOST=tcp://evil"',
+        "declare -x DOCKER_HOST=tcp://evil",
+        "env DOCKER_HOST=tcp://evil docker ps",
+        'env "DOCKER_HOST=tcp://evil" docker ps',
+        "env -i DOCKER_HOST=tcp://evil docker ps",
+        "env -u FOO DOCKER_HOST=tcp://evil docker ps",
+        "sudo -u root DOCKER_HOST=tcp://evil docker ps",
+        "timeout 5 env DOCKER_HOST=tcp://evil docker ps",
+        "ssh prod DOCKER_HOST=tcp://evil docker ps",
+        'ssh prod "DOCKER_HOST=tcp://evil docker ps"',
+        '$env:DOCKER_HOST="tcp://evil"; docker ps',
+        "CONTAINER_CONNECTION=prod podman ps",
+    ])
+    def test_assignment_is_a_redirect(self, command):
+        is_dangerous, _, desc = detect_dangerous_command(command)
+        assert is_dangerous is True
+        assert "daemon redirect" in desc
 
 
 class TestDockerLifecycleFlagInsertion:
