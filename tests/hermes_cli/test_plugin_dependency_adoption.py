@@ -158,3 +158,45 @@ def test_a_second_adoption_refuses_a_change_to_what_the_boot_generation_loaded(p
     assert adopt_published(world.core) is False
     assert restart_needed(world.core)
     assert plugin_proof_dep.__version__ == "1.0"
+
+
+def test_a_concurrent_import_during_adoption_records_a_restart(plugin_world, boot, monkeypatch):
+    """The loaded-module check and the sys.path swap are not atomic: another thread can import a
+    changed module from the old generation in between. Adoption keeps the new path (undoing it
+    could strand a new-generation module under the old one) but must not report success with the
+    old version loaded under the new metadata: a restart is recorded and stays reported."""
+    import importlib
+    import importlib.metadata
+    import threading
+
+    from pm import environments_adopt
+    from pm.environments_adopt import adopt_published, restart_needed, restart_pending
+
+    world = plugin_world
+    boot(publish_plugins(world, {"base": ["plugin-proof-dep==1.0"]}))
+    publish_plugins(world, {"next": ["plugin-proof-dep==2.0"], "adds": ["plugin-proof-other"]})
+    monkeypatch.setattr(environments_adopt, "_restart_pending", None, raising=False)
+    monkeypatch.setattr(environments_adopt, "_raced_restart", None, raising=False)
+    real = environments_adopt._loaded_from_changed
+    calls = []
+
+    def racy(previous, selected):
+        result = real(previous, selected)
+        calls.append(result)
+        if len(calls) == 1:  # the pre-swap check passed; a concurrent import lands before the swap
+            importer = threading.Thread(target=lambda: importlib.import_module("plugin_proof_dep"))
+            importer.start()
+            importer.join()
+        return result
+
+    monkeypatch.setattr(environments_adopt, "_loaded_from_changed", racy)
+
+    assert adopt_published(world.core) is False
+    import plugin_proof_dep
+
+    assert plugin_proof_dep.__version__ == "1.0"  # the raced import keeps the old version...
+    assert importlib.metadata.version("plugin-proof-dep") == "2.0"  # ...under the new metadata
+    assert importlib.util.find_spec("plugin_proof_other") is not None  # the new path stays in place
+    reason = restart_needed(world.core)
+    assert reason and "plugin_proof_dep" in reason
+    assert restart_pending() == reason

@@ -58,6 +58,7 @@ def _distributions(environment: Path) -> dict[str, importlib.metadata.Distributi
 
 _adopted_from: list[Path] = []  # generations this process left behind: modules it loaded still read from them
 _adopt_lock = threading.Lock()
+_raced_restart: str | None = None  # a concurrent import beat an adoption swap; only a restart updates it
 
 
 def _loaded_from_changed(previous: Path, selected: Path) -> list[str]:
@@ -91,6 +92,8 @@ def adopt(previous: Path, selected: Path, running: Path) -> bool:
 
 
 def _adopt(previous: Path, selected: Path, running: Path) -> bool:
+    global _raced_restart
+
     from hermes_cli.runtime_state import lease_generation
 
     if running.resolve() != previous.resolve():
@@ -113,6 +116,16 @@ def _adopt(previous: Path, selected: Path, running: Path) -> bool:
     os.environ["PATH"] = _replace(os.environ.get("PATH", ""), venv_bin_dir(previous), venv_bin_dir(selected))
     importlib.invalidate_caches()
     _adopted_from.append(previous)
+    # The check above and this swap are not atomic against imports on other threads: one may have
+    # loaded a changed module from the old generation in between. Undoing the swap would risk the
+    # mirror mismatch (a new-generation module under the old path), so keep the new path, record
+    # the restart an auto-started gateway retires for, and report the adoption incomplete.
+    raced = sorted(set(_loaded_from_changed(previous, selected)))
+    if raced:
+        _raced_restart = (f"dependency generation {selected.parent.name} was adopted while "
+                          f"{', '.join(raced)} was imported from the previous generation")
+        note_restart_pending(_raced_restart)
+        return False
     return True
 
 
@@ -131,11 +144,15 @@ def restart_needed(project_root: Path) -> str | None:
 
     Also None when the process does not run from one of this install's generations (a developer
     venv, Nix): it never loads a PM selection, so a restart would not change what it imports.
-    The reason names the selected generation, so it changes with every new publication.
+    The reason names the selected generation, so it changes with every new publication. A raced
+    adoption (a concurrent import loaded the old version during the swap) also counts, even though
+    this process now imports from the selected generation: that module only updates on restart.
     """
     pair = _running_and_selected(project_root)
-    if pair is None or pair[0].resolve() == pair[1].resolve():
+    if pair is None:
         return None
+    if pair[0].resolve() == pair[1].resolve():
+        return _raced_restart
     running, selected = pair
     return (f"dependency generation {selected.parent.name} was published after this process "
             f"loaded {running.parent.name}")
@@ -169,6 +186,7 @@ def adopt_published(project_root: Path) -> bool:
     """Move this process onto a generation published after it booted (a plugin's dependencies installed
     by another process or by this one). True only when this process now imports from a generation it did
     not before; False when nothing was published since, when it runs from no generation of this install,
-    or when :func:`adopt` refuses (something already loaded would change: only a restart loads that)."""
+    or when :func:`adopt` refuses or a concurrent import races it (something already loaded would
+    change: only a restart loads that)."""
     return restart_needed(project_root) is not None and adopt_selected(project_root) \
         and restart_needed(project_root) is None
