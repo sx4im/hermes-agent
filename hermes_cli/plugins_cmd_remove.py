@@ -104,6 +104,51 @@ def _remove_plugin_core(target: Path) -> None:
     _discard_tree(staging)
 
 
+def _same_path(a: Path, b: Path) -> bool:
+    """Whether two paths name the same folder, spelling (``~``/``.``/case on Windows) and symlinked
+    parents aside. Either side may already be gone: ``resolve`` still settles the parents that remain."""
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+        return True
+    try:
+        return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+    except OSError:
+        return False
+
+
+def _remove_package_desktop_copy(package_dir: Path, folder_name: str) -> dict[str, Any]:
+    """Remove the package-owned Desktop copy of a just-removed plugin (#169732).
+
+    A unified package's desktop half lives on in ``desktop-plugins/<name>/`` after the backend tree
+    goes, so its composer button stays live until a reconcile pass happens to prune it. Only a copy
+    whose ``.hermes-package.json`` marker names this package and points back at *package_dir* (or its
+    ``desktop/`` folder) is ours to delete: a standalone plugin carries no marker, and a copy taken
+    from another source or profile keeps following that package. A linked copy loses only the link.
+    On Windows a running Desktop can hold the files; that is reported as pending cleanup instead of
+    a silent success. Returns the result fields to merge into the remove result (empty when there is
+    no matching copy)."""
+    from hermes_cli import desktop_plugin_halves as halves
+    from hermes_cli.desktop_plugin_install import DESKTOP_PLUGINS_DIR
+    from hermes_constants import get_default_hermes_root
+
+    folder = get_default_hermes_root() / DESKTOP_PLUGINS_DIR / folder_name
+    with halves.ROOT_WRITER:
+        marker = halves.read_package_marker(folder)
+        if not marker or marker.get("package") != folder_name:
+            return {}
+        source = Path(str(marker["source"]))
+        if not any(_same_path(source, candidate) for candidate in (package_dir, package_dir / "desktop")):
+            return {}
+        try:
+            if halves._is_link(folder):
+                folder.unlink()
+            else:
+                _pc().rmtree_readonly(folder)
+        except OSError:
+            logger.warning("plugins remove: Desktop copy %s could not be removed", folder, exc_info=True)
+            return {"desktop_cleanup_pending": str(folder)}
+    return {"removed_desktop_copy": str(folder)}
+
+
 def cmd_remove(name: str) -> None:
     """Remove an installed plugin by name."""
     console = _pc()._console()
@@ -118,6 +163,10 @@ def cmd_remove(name: str) -> None:
     if result.get("cleared_memory_provider"):
         console.print("[yellow]memory.provider pointed at this plugin and was reset; "
                       "run `hermes memory setup` to pick another.[/yellow]")
+    if result.get("desktop_cleanup_pending"):
+        console.print(f"[yellow]The Desktop copy at {result['desktop_cleanup_pending']} could not be "
+                      "removed (it may still be in use); close Desktop and delete that folder to "
+                      "finish removing the plugin.[/yellow]")
     console.print()
 
 
@@ -132,7 +181,10 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     link = plugins_dir / name.strip("/")
     if link.is_symlink():
         link.unlink()
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name})}
+        # The alias was the installed entry its Desktop copy was taken from; a copy whose marker
+        # points at the link's target belongs to that still-installed plugin and stays.
+        desktop = _remove_package_desktop_copy(link, link.name)
+        return {"ok": True, "name": name, **desktop, **_pc()._forget_plugin_config({link.name})}
     entry = next((e for e in _pc()._discover_all_plugins() if Path(str(e[4])) == target), None)
     key = entry[5] if entry else target.name
     aliases = _pc()._plugin_aliases(key) | {target.name}
@@ -158,7 +210,9 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     _pc()._toggle_plugin_toolset(key, enable=False)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
+    desktop = _remove_package_desktop_copy(target, target.name)
+    return {"ok": True, "name": name, **desktop,
+            **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
 def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:

@@ -6,6 +6,8 @@ Real removal core against a temp HERMES_HOME; the RPC path goes through ``tui_ga
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import hermes_yaml as yaml
 
@@ -26,7 +28,21 @@ def home(tmp_path, monkeypatch):
     hermes_home = tmp_path / "hermes-home"
     (hermes_home / "plugins").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    import hermes_constants
+    hermes_constants._default_hermes_root_memo = None
     return hermes_home
+
+
+def _write_desktop_copy(home, name, source=None):
+    """A ``desktop-plugins/<name>/`` folder; *source* makes it package-owned (the marker a unified
+    package's copy carries), ``None`` leaves it standalone."""
+    d = home / "desktop-plugins" / name
+    d.mkdir(parents=True)
+    (d / "plugin.js").write_text("export default {}\n", encoding="utf-8")
+    if source is not None:
+        (d / ".hermes-package.json").write_text(
+            json.dumps({"package": name, "source": str(source), "sourceMtimeMs": 0}), encoding="utf-8")
+    return d
 
 
 def _config(home):
@@ -96,3 +112,86 @@ def test_remove_of_a_symlink_inside_the_plugins_dir_unlinks_only_the_link(home):
     assert (victim / "plugin.yaml").exists()
     assert "victim" in (home / "plugins" / ".install-metadata.json").read_text(encoding="utf-8")
     assert _config(home)["plugins"]["enabled"] == ["victim"]
+
+
+def test_remove_deletes_the_matching_package_owned_desktop_copy(home):
+    """#169732: removing a unified package left its Desktop copy (plugin.js + marker) behind, so the
+    composer button stayed live. The copy whose marker points at the removed package goes with it."""
+    pkg = _write_plugin(home / "plugins", "voicey", "voicey")
+    (pkg / "desktop").mkdir()
+    (pkg / "desktop" / "plugin.js").write_text("export default {}\n", encoding="utf-8")
+    copy = _write_desktop_copy(home, "voicey", source=pkg / "desktop")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [voicey]\n", encoding="utf-8")
+
+    result = plugins_cmd.dashboard_remove_user_plugin("voicey")
+
+    assert result["ok"] is True
+    assert result["removed_desktop_copy"] == str(copy)
+    assert not pkg.exists() and not copy.exists()
+
+
+def test_remove_preserves_a_desktop_copy_owned_by_another_source(home):
+    """A copy taken from another profile's package of the same name keeps following that package;
+    removing this profile's install must not delete it."""
+    _write_plugin(home / "plugins", "voicey", "voicey")
+    other = home / "profiles" / "work" / "plugins" / "voicey" / "desktop"
+    other.mkdir(parents=True)
+    (other / "plugin.js").write_text("export default {}\n", encoding="utf-8")
+    copy = _write_desktop_copy(home, "voicey", source=other)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [voicey]\n", encoding="utf-8")
+
+    result = plugins_cmd.dashboard_remove_user_plugin("voicey")
+
+    assert result["ok"] is True and "removed_desktop_copy" not in result
+    assert (copy / "plugin.js").exists() and (copy / ".hermes-package.json").exists()
+
+
+def test_remove_preserves_a_standalone_desktop_plugin(home):
+    """A marker-less desktop-plugins folder is the user's own standalone plugin, not this package's
+    half, even when the names collide."""
+    _write_plugin(home / "plugins", "voicey", "voicey")
+    copy = _write_desktop_copy(home, "voicey")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [voicey]\n", encoding="utf-8")
+
+    result = plugins_cmd.dashboard_remove_user_plugin("voicey")
+
+    assert result["ok"] is True and "removed_desktop_copy" not in result
+    assert (copy / "plugin.js").exists()
+
+
+def test_remove_reports_a_desktop_copy_it_cannot_delete(home, monkeypatch):
+    """On Windows a running Desktop can hold the copy's files. The backend still goes, but the
+    result names the pending cleanup instead of reporting a silent success."""
+    pkg = _write_plugin(home / "plugins", "voicey", "voicey")
+    (pkg / "desktop").mkdir()
+    (pkg / "desktop" / "plugin.js").write_text("export default {}\n", encoding="utf-8")
+    copy = _write_desktop_copy(home, "voicey", source=pkg / "desktop")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [voicey]\n", encoding="utf-8")
+    real_rmtree = plugins_cmd.rmtree_readonly
+
+    def locked(path, *args, **kwargs):
+        if "desktop-plugins" in str(path):
+            raise PermissionError("file in use")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(plugins_cmd, "rmtree_readonly", locked)
+
+    result = plugins_cmd.dashboard_remove_user_plugin("voicey")
+
+    assert result["ok"] is True
+    assert result["desktop_cleanup_pending"] == str(copy)
+    assert not pkg.exists() and (copy / "plugin.js").exists()
+
+
+def test_remove_of_a_symlink_alias_deletes_its_own_desktop_copy(home):
+    """The alias was the installed entry its Desktop copy was taken from (marker source under the
+    alias path), so that copy goes; the sibling it pointed at stays installed."""
+    victim = _write_plugin(home / "plugins", "victim", "victim")
+    (home / "plugins" / "alias").symlink_to(victim, target_is_directory=True)
+    copy = _write_desktop_copy(home, "alias", source=home / "plugins" / "alias" / "desktop")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [victim]\n", encoding="utf-8")
+
+    result = plugins_cmd.dashboard_remove_user_plugin("alias")
+
+    assert result["ok"] is True and result["removed_desktop_copy"] == str(copy)
+    assert not copy.exists() and (victim / "plugin.yaml").exists()
