@@ -243,6 +243,9 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         return isinstance(reader, asyncio.Future) and reader.done()
 
     async def _teardown(self):
+        # Captured before the gateway is dropped: a closed transport whose pump never recorded
+        # (or logged) a failure still needs its cause named below, at a level default logs keep.
+        transport_closed = self._transport_closed()
         task, connection = self._event_task, self._connection
         self._event_task = self._connection = self._gateway = None
         if task is not None:
@@ -251,6 +254,11 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 await task
         if connection is not None:
             await connection.__aexit__(None, None, None)
+        if transport_closed and self._failure is None:
+            # The pump was cancelled before it could log the transport loss (or never saw it);
+            # when it did log, ``_failure`` is set and this stays silent instead of double-logging.
+            logger.warning("ACP gateway transport closed with no recorded failure; "
+                           "pending prompts fail with an ambiguous outcome")
         # Partial reply segments belonged to admissions whose waiters already failed. A reply cut off here
         # never gets its ``message.complete`` (re-attach starts at the owner's current sequence), so its
         # ``messageId`` closes too: the next reply must not reuse it.
@@ -940,14 +948,20 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def _events(self):
         gateway = self._gateway
+        # Which side failed, for the warning below: an Exception frame (or the queue itself
+        # failing) is transport loss; anything raised while handling a frame is not.
+        cause = "transport"
         try:
             while True:
+                cause = "transport"
                 frame = await gateway.events.get()
                 if isinstance(frame, Exception):
                     raise frame
                 if isinstance(frame, tuple):  # a post-ack recovery (``_after_ack``), behind every frame so far
+                    cause = "recovery"
                     await self._recover(*frame)
                     continue
+                cause = "projection"
                 event = frame.get("params", {})
                 sid = event.get("session_id")
                 snapshot = self._snapshots.get(sid)
@@ -962,9 +976,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Boundary: ANY projection failure must reach every waiter (prompt/load re-raise
-            # ``_failure``), or they block forever on ``_changed``.
-            logger.debug("ACP gateway event projection stopped", exc_info=True)
+            # Boundary: ANY failure here must reach every waiter (prompt/load re-raise
+            # ``_failure``), or they block forever on ``_changed``. WARNING, not DEBUG: the root
+            # logger runs at INFO, and this line is the only record of why every session's
+            # pending prompt failed at once -- transport loss and a projection/recovery bug
+            # must be distinguishable after the fact (#169735).
+            logger.warning("ACP gateway event pump stopped after %s failure; "
+                           "pending prompts fail with an ambiguous outcome", cause, exc_info=True)
             async with self._changed:
                 self._failure = exc
                 self._changed.notify_all()

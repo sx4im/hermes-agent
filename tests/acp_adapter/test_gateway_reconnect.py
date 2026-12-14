@@ -2,6 +2,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import acp
@@ -123,3 +125,53 @@ async def test_a_recovered_snapshot_repaints_the_sessions_edit_mode(path):
     finally:
         for task in agent._background:
             task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_transport_loss_is_logged_at_warning_and_fails_waiters(caplog):
+    """#169735: a dead transport must name itself in default (INFO) logs, not only at DEBUG."""
+    agent = GatewayACPAgent()
+    agent._gateway = SimpleNamespace(events=asyncio.Queue())
+    loss = ConnectionError("socket closed")
+    agent._gateway.events.put_nowait(loss)
+    with caplog.at_level(logging.WARNING, logger="acp_adapter.gateway_server"):
+        await agent._events()
+    assert agent._failure is loss
+    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "transport" in record.getMessage() and record.exc_info[1] is loss
+
+
+@pytest.mark.asyncio
+async def test_projection_failure_is_logged_at_warning_as_projection(caplog):
+    """#169735: a projection bug must not read as a gateway disconnect in the logs."""
+    agent = GatewayACPAgent()
+    agent._gateway = SimpleNamespace(events=asyncio.Queue())
+    agent._snapshots["s"] = {"pending": [], "replay_epoch": "e", "last_sequence": 0}
+    boom = RuntimeError("projection boom")
+
+    async def fail_projection(event):
+        raise boom
+
+    agent._project = fail_projection
+    agent._gateway.events.put_nowait({"params": {
+        "session_id": "s", "type": "message.delta", "replay_epoch": "e", "seq": 1, "payload": {}}})
+    with caplog.at_level(logging.WARNING, logger="acp_adapter.gateway_server"):
+        await agent._events()
+    assert agent._failure is boom
+    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "projection" in record.getMessage() and "transport" not in record.getMessage()
+    assert record.exc_info[1] is boom
+
+
+@pytest.mark.asyncio
+async def test_teardown_of_a_closed_transport_without_a_failure_logs_a_warning(caplog):
+    """#169735: teardown that synthesizes "Gateway disconnected" says so at WARNING, once."""
+    agent = GatewayACPAgent()
+    reader = asyncio.get_running_loop().create_future()
+    reader.set_result(None)
+    agent._gateway = SimpleNamespace(reader=reader)
+    with caplog.at_level(logging.WARNING, logger="acp_adapter.gateway_server"):
+        await agent._teardown()
+    assert "Gateway disconnected" in str(agent._lost_failure)
+    (record,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "transport closed" in record.getMessage()
