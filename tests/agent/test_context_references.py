@@ -818,3 +818,47 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_binary_url_reference_is_stubbed_without_fetching(tmp_path: Path):
+    """#173175: a binary @url: must not reach the page fetcher (it only burns the
+    backend timeout); it gets a stub block, like a binary @file:."""
+    from agent.context_references import preprocess_context_references_async
+
+    async def forbid_fetch(url: str) -> str:
+        raise AssertionError(f"binary URL reached the fetcher: {url}")
+
+    result = await preprocess_context_references_async(
+        "see @url:https://huggingface.co/org/repo/resolve/main/model-00001-of-00005.safetensors "
+        "and @url:https://example.com/archive.TAR.GZ?download=1",
+        cwd=tmp_path,
+        context_length=100_000,
+        url_fetcher=forbid_fetch,
+    )
+
+    assert not result.warnings
+    assert "binary file (.safetensors), not fetched as a web page" in result.message
+    assert "binary file (.gz), not fetched as a web page" in result.message
+
+
+@pytest.mark.asyncio
+async def test_document_url_reference_still_fetches(tmp_path: Path):
+    """Documents extractors can parse stay on the fetch path; only binaries stub."""
+    from agent.context_references import preprocess_context_references_async
+
+    fetched: list[str] = []
+
+    async def fetcher(url: str) -> str:
+        fetched.append(url)
+        return "PAGE CONTENT"
+
+    result = await preprocess_context_references_async(
+        "see @url:https://example.com/report.pdf and @url:https://example.com/docs",
+        cwd=tmp_path,
+        context_length=100_000,
+        url_fetcher=fetcher,
+    )
+
+    assert fetched == ["https://example.com/report.pdf", "https://example.com/docs"]
+    assert result.message.count("PAGE CONTENT") == 2

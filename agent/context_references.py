@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable, Sequence
+from urllib.parse import unquote, urlsplit
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -135,6 +136,21 @@ _SENSITIVE_HOME_FILES = tuple(Path(p) for p in (
     ".profile", ".bash_profile", ".zprofile", ".netrc", ".pgpass", ".npmrc", ".pypirc",
 ))
 _TEXT_EXTENSIONS = (".py", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".js", ".ts")
+# URL path suffixes page extraction cannot turn into text: model weights, archives,
+# executables, media, fonts, databases, bytecode. Fetching one as a page only burns the
+# backend timeout before the turn starts (#173175), so @url: stubs it like @file: stubs
+# a binary. Documents and images are absent on purpose: extractors parse those.
+_BINARY_URL_EXTENSIONS = frozenset({
+    ".safetensors", ".gguf", ".ggml", ".bin", ".pt", ".pth", ".ckpt", ".onnx", ".npz", ".npy",
+    ".pkl", ".pickle", ".joblib", ".h5", ".hdf5", ".parquet", ".arrow", ".feather", ".pb", ".tflite",
+    ".zip", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".zst", ".7z", ".rar", ".iso", ".img", ".dmg",
+    ".pkg", ".deb", ".rpm", ".msi", ".apk", ".ipa", ".cab",
+    ".exe", ".dll", ".so", ".dylib", ".o", ".obj", ".a", ".lib", ".com", ".scr", ".node", ".wasm",
+    ".jar", ".war", ".ear", ".class", ".pyc", ".pyo", ".rlib",
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg",
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".aiff", ".opus",
+    ".ttf", ".otf", ".woff", ".woff2", ".eot", ".sqlite", ".sqlite3", ".db", ".mdb", ".psd", ".blend",
+})
 # Bound the work one message can force: each expanded ref reads at most a bounded prefix /
 # window, and at most this many refs are expanded per message.
 _MAX_EXPANDED_REFERENCES = 16
@@ -385,6 +401,8 @@ async def _expand_reference(
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
+            if extension := _binary_url_extension(ref.target):
+                return None, _binary_url_reference_block(ref, extension)
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
                 return f"{ref.raw}: no content extracted", None
@@ -581,6 +599,23 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         return f"{ref.raw}: {(result.stderr or '').strip() or 'git command failed'}", None
     content = result.stdout.strip() or "(no output)"
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
+
+
+def _binary_url_extension(url: str) -> str | None:
+    """The binary suffix of *url*'s path (``.gz`` for ``x.tar.gz?dl=1``), else None."""
+    try:
+        path = unquote(urlsplit(url).path).rstrip("/").lower()
+    except ValueError:  # malformed URL: let the fetcher report it, as before
+        return None
+    suffix = Path(path).suffix
+    return suffix if suffix in _BINARY_URL_EXTENSIONS else None
+
+
+def _binary_url_reference_block(ref: ContextReference, extension: str) -> str:
+    return (
+        f"🌐 {ref.raw} — binary file ({extension}), not fetched as a web page. "
+        "Download it with your tools if the task needs the file itself."
+    )
 
 
 async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str:
